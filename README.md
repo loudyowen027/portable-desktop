@@ -2,6 +2,8 @@
 
 A small, clean full-screen clock for Windows with a timer, stopwatch, focus timer and alarm. It also holds shortcuts to your apps, files and folders, on more than one desktop. In full screen it can take the place of your Windows desktop, with a glass dock instead of the taskbar. It can show your Windows notifications as cards and control the music that is playing. It is a native C++ app in a single exe of about 1 MB, with nothing to install.
 
+<a href="https://github.com/loudyowen027/portable-desktop/releases/latest/download/Portable.Desktop.exe"><img src="docs/download.png" width="440" alt="Download Portable Desktop for Windows"></a>
+
 Up to version 2 this app was called **Digital Clock**.
 
 ![Clock with a wallpaper and notification cards](docs/notifications.png)
@@ -57,7 +59,7 @@ The names and messages in these screenshots are made-up samples.
 
 ## Download and run
 
-1. Download `Portable.Desktop.exe` from this repository's **Releases** page.
+1. Download **[Portable.Desktop.exe](https://github.com/loudyowen027/portable-desktop/releases/latest/download/Portable.Desktop.exe)**. Older versions are on the [Releases](https://github.com/loudyowen027/portable-desktop/releases) page.
 2. Put it in any folder and double-click it.
 
 From version 3.7.0 on, the app can update itself: open the settings and click **Check for Updates**. Older versions do not have this button, so download the new exe by hand once.
