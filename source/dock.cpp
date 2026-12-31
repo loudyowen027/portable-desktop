@@ -5,6 +5,7 @@
 #include "glass.h"
 #include "panel.h"
 #include "tray.h"
+#include "island.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -64,6 +65,7 @@ static ULONGLONG g_last;
 static wstr g_time, g_date;
 static wstr g_say;                 // shown instead of the name of the button, such as the brightness while it changes
 static ULONGLONG g_sayEnd;
+static int g_unread;
 
 // Things in the dock besides apps, as positions: 0 = start, then the apps, then these, then the tray icons (which stand beside U_TRAY).
 // U_SET is as large as an app and stands next to Start.
@@ -427,6 +429,7 @@ static bool ahead(HWND h) {  // in front of the desktop: what is behind it cover
     for (HWND w = g_main; w && n < 2000; w = GetWindow(w, GW_HWNDPREV), n++) if (w == h) return true;
     return false;
 }
+static void isles(POINT p);
 static bool covered() {  // an app reaches into the place of the dock
     RECT d = { g_mr.left + (LONG)(g_rest0 * S), g_mr.bottom - (LONG)(dockRoom() * S), g_mr.left + (LONG)(g_rest1 * S), g_mr.bottom }, r, both;
     auto dwm = SYS("dwmapi.dll", DwmGetWindowAttribute);
@@ -525,8 +528,9 @@ static void watch() {
     } else rest = 0;
     if (g_screens) follow(p);
     peekWatch(p);
+    isles(p);
     if (g_held || g_want || now - looked >= 250) { looked = now; decide(); }
-    const UINT want = g_held ? 80 : !g_want ? 60 : 250;
+    const UINT want = g_held ? 80 : !g_want || islandUp() ? 60 : 250;
     static HWND of;
     if (want != pace || of != g_dock) { pace = want; of = g_dock; SetTimer(g_dock, TD_WATCH, want, 0); }
 }
@@ -542,10 +546,11 @@ static void raiseDesktop() {
     decide();
 }
 void dockRaise() { if (g_dock) raiseDesktop(); }
-static bool fills(HWND f) {  // a game or a video on the whole screen; a maximized window is not that
+static bool fills(HWND f, HMONITOR m, const RECT& a) {  // a game or a video on the whole screen; a maximized window is not that
     RECT r;
-    return IsWindowVisible(f) && !IsIconic(f) && screenOf(f) == g_mon && GetWindowRect(f, &r) && r.left <= g_mr.left && r.top <= g_mr.top && r.right >= g_mr.right && r.bottom >= g_mr.bottom && !(IsZoomed(f) && (GetWindowLongPtrW(f, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME)));
+    return IsWindowVisible(f) && !IsIconic(f) && screenOf(f) == m && GetWindowRect(f, &r) && r.left <= a.left && r.top <= a.top && r.right >= a.right && r.bottom >= a.bottom && !(IsZoomed(f) && (GetWindowLongPtrW(f, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME)));
 }
+static bool fills(HWND f) { return fills(f, g_mon, g_mr); }
 static void checkFront() {
     HWND f = GetForegroundWindow();
     if (!f) return;
@@ -568,8 +573,70 @@ static void checkFront() {
     HWND was = g_front;
     if (app) g_front = f; else if (f == g_main) g_front = 0;
     for (auto& a : g_apps) if (a.flash && std::find(a.win.begin(), a.win.end(), f) != a.win.end()) { a.flash = false; was = (HWND)-1; }
-    if (was != g_front) draw();
+    if (was != g_front) {
+        draw();
+        if (g_front) { const Win w = known(g_front); panelSeen(w.aumid, w.exe, w.name); }
+    }
     decide();
+}
+
+// ================================================================ the clock in the corner while the dock is away
+static bool busy(HMONITOR m, const RECT& r) {  // a game or a video has that screen, also while the user is on another one
+    DWORD pid = 0;
+    if (HWND f = GetForegroundWindow()) {
+        const wstr c = cls(f);
+        GetWindowThreadProcessId(f, &pid);
+        if (pid != GetCurrentProcessId() && c != L"Progman" && c != L"WorkerW" && fills(f, m, r)) return true;
+    }
+    for (auto& a : g_apps) for (HWND h : a.win) {
+        if (!fills(h, m, r) || !ahead(h)) continue;
+        bool under = false;            // another app lies over all of it
+        int n = 0;
+        for (HWND w = h; !under && (w = GetWindow(w, GW_HWNDPREV)) != 0 && n < 2000; n++) under = IsZoomed(w) && screenOf(w) == m && appWindow(w);
+        if (!under) return true;
+    }
+    return false;
+}
+static void isles(POINT p) {
+    static ULONGLONG looked;
+    static bool was;
+    const ULONGLONG now = GetTickCount64();
+    if (now - looked >= 200 || was != g_want) {
+        looked = now; was = g_want;
+        std::vector<HMONITOR> mon;
+        std::vector<IslandSpot> spots;
+        EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM l) -> BOOL { ((std::vector<HMONITOR>*)l)->push_back(m); return TRUE; }, (LPARAM)&mon);
+        for (HMONITOR m : mon) {
+            MONITORINFO mi = { sizeof mi };
+            if (!ours(m) || !GetMonitorInfoW(m, &mi) || busy(m, mi.rcMonitor)) continue;
+            const bool here = g_want && m == g_mon;
+            RECT d = {};
+            if (here) d = { g_mr.left + (LONG)(g_rest0 * S), g_mr.bottom - (LONG)((barH() + AIR) * S), g_mr.left + (LONG)(g_rest1 * S), g_mr.bottom };
+            spots.push_back({ m, mi.rcMonitor, !here, d });
+        }
+        islandSpots(spots, g_time);
+    }
+    islandWatch(p);
+}
+void dockUnread(int n) {
+    if (n == g_unread) return;
+    g_unread = n;
+    islandCount(n);
+    if (g_dock) animate();
+}
+bool dockCovers(const RECT& r) {
+    RECT q, both;
+    if (g_dock && !g_raised) for (auto& a : g_apps) for (HWND h : a.win) if (IsWindowVisible(h) && !IsIconic(h) && GetWindowRect(h, &q) && IntersectRect(&both, &q, &r) && ahead(h)) return true;
+    return false;
+}
+void dockNote(const Toast& t, bool seen) {
+    if (!g_dock) return;
+    if (g_front && !g_raised) { const Win w = known(g_front); panelSeen(w.aumid, w.exe, w.name); }  // its app is in front already
+    POINT p;
+    GetCursorPos(&p);
+    const HMONITOR m = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+    if ((m != g_home && islandNote(t, m)) || seen) return;
+    islandNote(t, g_home);
 }
 static void CALLBACK onFront(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) { if (g_dock) checkFront(); }
 static void CALLBACK onShow(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
@@ -746,6 +813,7 @@ static void draw() {
         const float z = b * a.k, lift = a.hop ? fabsf(sinf((now - a.hop) * 3.14159f / 480)) * b * .34f : 0;
         const float x = (i == g_drag ? g_mouse - z / 2 : a.x + GAP / 2), y = base - z - lift;
         const Surf& pic = a.small.p && fabsf(z * S - a.small.w) < .6f ? a.small : a.big.p ? a.big : a.small;
+        if (pic.p && glassLost(pic, g_inkDark)) roundRect(s, x - 2, y - 2, z + 4, z + 4, z * .28f, glassUnder(g_inkDark));
         if (&pic == &a.small && pic.p && fabsf(z * S - pic.w) < .6f) blit(s, pic, (int)roundf(x * S), (int)roundf(y * S), 1);
         else if (pic.p) stretch(s, pic, x * S, y * S, z * S);
         else {
@@ -767,13 +835,14 @@ static void draw() {
         if (u != U_CLOCK) { utilIcon(s, u, x + (UTIL - 18) / 2, mid - 9, ink); continue; }
         text(s, g_time, x, mid - 17, ww, ink, clockFont(true));
         text(s, g_date, x, mid + 1, ww, { ink.rgb, .78f }, clockFont(false));
+        if (g_unread) circle(s, x + ww - 6, top + 11, 3.6f, 0, { 0x0A84FF, 1 });
     }
     const int ht = hu - U_COUNT;
     for (int i = 0; i < (int)g_tray.size(); i++) {
         const float x = g_trayX + i * TRAY;
         const Surf& pic = g_tray[i].img;
         if (i == ht) plate(x, TRAY);
-        blit(s, pic, (int)roundf((x + TRAY / 2) * S - pic.w / 2.f), (int)roundf(mid * S - pic.h / 2.f), 1);
+        glassPic(s, pic, (int)roundf((x + TRAY / 2) * S - pic.w / 2.f), (int)roundf(mid * S - pic.h / 2.f), g_inkDark);
     }
     if (g_hot >= 0 && ht < (int)g_tray.size() && g_drag < 0 && !g_menus && !panelOpen() && !peekOpen()) {  // name above it
         const int i = g_hot - 1;
@@ -1284,6 +1353,7 @@ void dockLeave() {
     if (!g_dock) return;
     peekClose();
     panelClose();
+    islandClose();
     if (g_hookFront) UnhookWinEvent(g_hookFront);
     if (g_hookShow) UnhookWinEvent(g_hookShow);
     g_hookFront = g_hookShow = 0;
@@ -1317,6 +1387,7 @@ void dockLook(int size, bool magnify, bool hide, uint32_t screens) {
 void dockMoved() {
     if (!g_dock) return;
     peekClose();
+    islandClose();                     // made again in the new size
     g_mon = g_home = MonitorFromWindow(g_main, MONITOR_DEFAULTTOPRIMARY);
     place();
     for (auto& a : g_apps) { freeApp(a); askIcons(a); }

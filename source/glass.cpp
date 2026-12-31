@@ -53,7 +53,7 @@ void glassSheet(Surf& s, const Surf& back, float X, float Y, float WW, float HH,
     const float mean = back.p ? glassLuma(back, X, Y, WW, HH) : 60;
     const float want = darkInk ? 192.f + 14 * body : 122.f - 20 * body, veilTo = darkInk ? 252.f : 24.f;
     const float veil = max(.03f + .05f * body, min(.62f, darkInk ? (want - mean) / max(1.f, veilTo - mean) : (mean - want) / max(1.f, mean - veilTo)));
-    const float knee = darkInk ? 176.f : 148.f - 22 * body, soft = .55f - .2f * body, flat = .22f * body, milk = darkInk ? .06f : .075f;
+    const float knee = darkInk ? 186.f : 104.f - 8 * body, soft = .20f - .06f * body, flat = .22f * body, milk = darkInk ? .06f : .075f;
     const int bx = s.x - back.x, by = s.y - back.y;
     auto pick = [&](float x, float y, int shift) {
         x = max(0.f, min(back.w - 1.001f, x - .5f + bx)); y = max(0.f, min(back.h - 1.001f, y - .5f + by));
@@ -63,6 +63,7 @@ void glassSheet(Surf& s, const Surf& back, float X, float Y, float WW, float HH,
         auto c = [&](const uint32_t* a) { return (float)((*a >> shift) & 255); };
         return (c(q) * (1 - u) + c(q + 1) * u) * (1 - v) + (c(q + back.w) * (1 - u) + c(q + back.w + 1) * u) * v;
     };
+    const float calm = darkInk ? min(1.f, 204.f / max(1.f, mean)) : 1;  // over a white page the glass is light gray, or it would melt into it
     uint32_t grain = 0x9E3779B9;
     for (int y = max(0, (int)y0); y < min(s.h, (int)ceilf(y1)); y++) for (int x = max(0, (int)x0); x < min(s.w, (int)ceilf(x1)); x++) {
         const float px = x + .5f, py = y + .5f, in = -boxDist(px, py, cx, cy, hw, hh, r), cover = min(1.f, in + .5f);
@@ -88,13 +89,65 @@ void glassSheet(Surf& s, const Surf& back, float X, float Y, float WW, float HH,
         const uint32_t oa = (uint32_t)(a * 255 + .5f);
         uint32_t o = oa << 24;
         for (int i = 0; i < 3; i++) {
-            float q = max(0.f, min(255.f, to + (v[i] - lum) * 1.5f));
+            float q = max(0.f, min(255.f, (to + (v[i] - lum) * 1.5f) * calm));
             q += (veilTo - q) * veil;
             q += (255 - q) * w + noise;
             o |= min(oa, (uint32_t)(max(0.f, min(255.f, q)) * a + .5f)) << (16 - i * 8);
         }
         const uint32_t was = s.p[(size_t)y * s.w + x], k = 255 - oa;  // the shadow is already there
         s.p[(size_t)y * s.w + x] = o + (((was >> 24) * k / 255) << 24);
+    }
+}
+
+static bool lost(const Surf& pic, bool darkInk, bool& plain, float most = .7f) {
+    float all = 0, near_ = 0, color = 0;
+    const int d = max(1, pic.w / 32);
+    if (pic.p) for (int y = 0; y < pic.h; y += d) for (int x = 0; x < pic.w; x += d) {
+        const uint32_t c = pic.p[(size_t)y * pic.w + x];
+        const float a = (float)(c >> 24);
+        if (a < 24) continue;
+        const float r = ((c >> 16) & 255) * 255 / a, g = ((c >> 8) & 255) * 255 / a, b = (c & 255) * 255 / a, l = .3f * r + .59f * g + .11f * b;
+        all += a;
+        if (darkInk ? l > 200 : l < 62) near_ += a;
+        if (max(r, max(g, b)) - min(r, min(g, b)) > 34) color += a;
+    }
+    plain = color < all * .06f;
+    return near_ > all * most;
+}
+bool glassLost(const Surf& pic, bool darkInk) { bool plain; return lost(pic, darkInk, plain); }
+Col glassUnder(bool darkInk) { return darkInk ? Col{ 0x334155, .82f } : Col{ 0xE2E8F0, .82f }; }
+void glassPic(Surf& s, const Surf& pic, int x, int y, bool darkInk) {
+    bool plain;
+    if (!lost(pic, darkInk, plain, .45f)) { blit(s, pic, x, y, 1); return; }
+    if (!plain) { const float o = 3; roundRect(s, x / S - o, y / S - o, pic.w / S + 2 * o, pic.h / S + 2 * o, 6, glassUnder(darkInk)); blit(s, pic, x, y, 1); return; }
+    Surf t;
+    t.alloc(0, 0, pic.w, pic.h);
+    if (!t.p) return;
+    for (size_t i = 0; i < (size_t)pic.w * pic.h; i++) {  // light and dark change places, the shape stays
+        const uint32_t c = pic.p[i], a = c >> 24;
+        uint32_t o = a << 24;
+        for (int k = 0; k < 24; k += 8) { const uint32_t v = (c >> k) & 255; o |= (a - min(a, v)) << k; }
+        t.p[i] = o;
+    }
+    blit(s, t, x, y, 1);
+    t.release();
+}
+
+void glassSmoke(Surf& s, float X, float Y, float WW, float HH, float R, float a) {
+    if (!s.p) return;
+    const float x0 = X * S - s.x, y0 = Y * S - s.y, x1 = x0 + WW * S, y1 = y0 + HH * S, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2, cx = x0 + hw, cy = y0 + hh, r = min(R * S, min(hw, hh));
+    for (int y = max(0, (int)y0); y < min(s.h, (int)ceilf(y1)); y++) for (int x = max(0, (int)x0); x < min(s.w, (int)ceilf(x1)); x++) {
+        const float px = x + .5f, py = y + .5f, in = -boxDist(px, py, cx, cy, hw, hh, r), cover = min(1.f, in + .5f);
+        if (cover <= 0) continue;
+        const float nx = boxDist(px + 1, py, cx, cy, hw, hh, r) - boxDist(px - 1, py, cx, cy, hw, hh, r), ny = boxDist(px, py + 1, cx, cy, hw, hh, r) - boxDist(px, py - 1, cx, cy, hw, hh, r), l = sqrtf(nx * nx + ny * ny) + 1e-4f;
+        const float light = fabsf(nx / l * .55f + ny / l * .84f), t = max(0.f, 1 - max(0.f, in) / (9 * S)), top = max(0.f, 1 - (py - y0) / (y1 - y0) * 1.6f);
+        const float w = min(1.f, max(0.f, min(1.f, 1.35f * S - in)) * (.22f + .50f * light * light * light) + t * t * t * (.03f + .08f * light) + .07f * top * top);  // the bright edge, its glow, and the sheen
+        const float all = cover * (a + (1 - a) * w);
+        const uint32_t oa = (uint32_t)(all * 255 + .5f), was = s.p[(size_t)y * s.w + x], k = (uint32_t)(255 - cover * 255);  // no shadow under it: it would only make it darker
+        static const float ink[] = { 20, 22, 28 };
+        uint32_t o = (oa + (was >> 24) * k / 255) << 24;
+        for (int i = 0; i < 3; i++) o |= min(oa, (uint32_t)(cover * (ink[i] * a * (1 - w) + 255 * w) + .5f)) << (16 - i * 8);
+        s.p[(size_t)y * s.w + x] = o;
     }
 }
 

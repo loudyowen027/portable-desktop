@@ -24,6 +24,7 @@ Up to version 2 this app was called **Digital Clock**.
 - **Desktop mode**: in full screen the app takes the place of your Windows desktop. A glass dock at the bottom shows your pinned and open apps, together with your tray icons, and the Windows taskbar is hidden. The dock slides away when an app needs the space, so apps get the whole screen, and comes back when you move the mouse to the bottom edge. Or pin it: it then stays in view and apps end above it. It stays away while a game or video fills the screen. With more than one screen, only the screen of the app changes, unless you turn on others
 - **Start that you arrange yourself**: a home page with folders, a list of all apps, and categories. Drag apps to reorder them or onto each other to make a folder, and hide the ones you never use
 - **Window previews**: rest the mouse on an app in the dock to see its open windows, and click the one you want
+- **Corner clock**: while the dock is away, a small glass clock stays in a corner of the screen. It grows into a banner when a notification arrives and then keeps a count of what you have not seen. It steps aside when the mouse comes near and stays away from full screen games and videos
 - **Several screens**: turn desktop mode on or off for each screen, on a small map in the settings or in the menu of the dock
 - **Its own glass panels**: Start with search, a control center (Wi-Fi, Bluetooth, volume, sound output, brightness, keep awake), and a calendar with your latest notifications
 - **Desktop menu**: right-click for refresh, sorting, icon size, new folder, paste as shortcut, tools, desktops and wallpaper
@@ -82,6 +83,8 @@ The app requires 64-bit Windows 10 or 11. The exe is not code-signed, so Windows
 | Change the dock (size, magnifying, pinning) | The gear, then **Dock and Screens**, or right-click an empty part of the dock |
 | Use another screen too | The same places: click the screen on the map, or choose **Use on Screen 2** |
 | Keep the dock in view | Right-click an empty part of it, then **Pin Dock** |
+| Move the corner clock, choose what it shows, or turn it off | The gear, then **Dock and Screens** |
+| Go to the app of a banner in the corner | Click it. Its cross, or a right-click, closes it |
 | Find the file behind an app or shortcut | Right-click it in the dock, in Start or on the desktop, then **Open File Location**. Apps from the Microsoft Store do not have one |
 | Find and open any app | Start in the dock, then type. Right-click an app to keep it in the dock or add it to the desktop |
 | Arrange Start | Drag an app or folder along the home page, or an app onto another one to make a folder. Click the name of an open folder to rename it. Drag an app onto the arrow to take it out |
@@ -141,6 +144,7 @@ This creates `Portable Desktop.exe` in the main folder.
 | `source/main.cpp` | Window, settings, clock, and notification cards |
 | `source/desk.cpp` | Shortcuts and desktops: storage, icons, and opening |
 | `source/dock.cpp` | Desktop mode: the dock, open apps, and the Windows taskbar |
+| `source/island.cpp` | The clock in the corner and its notification banner |
 | `source/glass.cpp` | The glass look and the menus |
 | `source/panel.cpp` | Start, the control center, the calendar and the tray panel |
 | `source/tray.cpp` | Receives the tray icons of other apps |

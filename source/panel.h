@@ -9,6 +9,8 @@ int panelOpen();                        // PN_...
 void panelClose();
 void panelTray();                       // the tray icons changed
 void panelNote(const Toast& t);         // a notification for the list; kept in memory only
+void panelSeen(const Toast& t);         // the user has seen this one
+void panelSeen(const wstr& aumid, const wstr& exe, const wstr& name);  // the user went to this app: its notifications are no news anymore
 void panelInit(const wstr& dir);        // where the arrangement of Start is kept
 void panelMedia(const Media& m, bool cover);  // what is playing; cover = the picture is another one
 void panelScreen(HMONITOR m);           // the dock went to this screen

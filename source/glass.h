@@ -6,6 +6,10 @@ float glassLuma(const Surf& s, float x, float y, float w, float h);  // average 
 bool glassScreen(Surf& s);                                           // fills s with what is on the screen at s.x, s.y
 // back = what lies behind, blurred, in the same pixels as s. darkInk = the things on it will be dark. body 0..1 = how much it hides.
 void glassSheet(Surf& s, const Surf& back, float x, float y, float w, float h, float r, bool darkInk, float body);
+void glassPic(Surf& s, const Surf& pic, int x, int y, bool darkInk);  // a tray icon, device pixels. A plain white one turns dark on light glass, and the other way around
+bool glassLost(const Surf& pic, bool darkInk);      // the picture has nearly the colour of the glass
+Col glassUnder(bool darkInk);                       // for a plate under such a picture
+void glassSmoke(Surf& s, float x, float y, float w, float h, float r, float a);  // dark and see-through, for things that stand over a moving picture; a = how much it hides
 
 enum Ico { IC_WIFI, IC_BT, IC_SOUND, IC_MUTE, IC_SUN, IC_BATTERY, IC_SHOT, IC_GEAR, IC_POWER, IC_SEARCH, IC_LEFT, IC_RIGHT, IC_LOCK, IC_AWAKE, IC_FOLDER, IC_TASKS, IC_CHECK, IC_CLOCK, IC_TIMER, IC_STOPWATCH, IC_FOCUS, IC_ALARM, IC_BELL, IC_PIN, IC_CLOSE, IC_PREV, IC_NEXT, IC_PLAY, IC_PAUSE, IC_PLUS, IC_HIDE };
 void glassIcon(Surf& s, int ico, float x, float y, float size, Col c);

@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION "3.7.0"          // shown in Settings; keep app.rc and app.manifest the same
+#define APP_VERSION "3.8.1"          // shown in Settings; keep app.rc and app.manifest the same
 
 #ifndef APP_ID
 #define APP_ID L"PortableDesktop"    // build with another one to run a test copy next to the real app
@@ -38,6 +38,7 @@ struct Toast {
     wstr app, title, body, image, id;    // id = the app as Windows knows it (AppUserModelID), empty when unknown
     uint32_t accent;
     FILETIME time;
+    bool fresh = false;                  // in the list: not seen yet
 };
 
 struct Media {  // what is playing right now, in any app

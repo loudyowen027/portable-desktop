@@ -3,6 +3,7 @@
 #include "tools.h"
 #include "desk.h"
 #include "dock.h"
+#include "island.h"
 #include "glass.h"
 #include "panel.h"
 #include <dwmapi.h>
@@ -70,7 +71,7 @@ struct Config {
     int seconds = 0, h24 = 1, date = 1;
     int notif = 1, corner = 3, duration = 8, maxVisible = 3;
     int startFs = 0, autohide = 1, awake = 1;
-    int desk = 1, dockSize = 42, magnify = 1, dockHide = 1, dockAll = 0, dockScreens = 0, iconSize = 1;  // desk = full screen is a desktop with a dock; iconSize 0..2
+    int desk = 1, dockSize = 42, magnify = 1, dockHide = 1, dockAll = 0, dockScreens = 0, isle = 3, isleCorner = 3, iconSize = 1;  // isle = ISLE_... for the clock in the corner while the dock is away; desk = full screen is a desktop with a dock; iconSize 0..2
     int volume = 70, focusMin = 25, breakMin = 5, longMin = 15;  // timer and alarm sound in percent; focus timer in minutes
 };
 static Config C;
@@ -84,7 +85,7 @@ static const IntKey INTS[] = {
     { "date", &Config::date, 0, 1 }, { "notifications", &Config::notif, 0, 1 }, { "corner", &Config::corner, 0, 3 },
     { "duration", &Config::duration, 0, 3600 }, { "max_visible", &Config::maxVisible, 1, 5 }, { "start_fullscreen", &Config::startFs, 0, 1 },
     { "autohide", &Config::autohide, 0, 1 }, { "keep_awake", &Config::awake, 0, 1 },
-    { "desktop_mode", &Config::desk, 0, 1 }, { "dock_size", &Config::dockSize, 30, 64 }, { "dock_magnify", &Config::magnify, 0, 1 }, { "dock_autohide", &Config::dockHide, 0, 1 }, { "dock_all_screens", &Config::dockAll, 0, 1 }, { "dock_screens", &Config::dockScreens, 0, 0xFFFF }, { "icon_size", &Config::iconSize, 0, 2 },
+    { "desktop_mode", &Config::desk, 0, 1 }, { "dock_size", &Config::dockSize, 30, 64 }, { "dock_magnify", &Config::magnify, 0, 1 }, { "dock_autohide", &Config::dockHide, 0, 1 }, { "dock_all_screens", &Config::dockAll, 0, 1 }, { "dock_screens", &Config::dockScreens, 0, 0xFFFF }, { "corner_clock", &Config::isle, 0, 3 }, { "corner_clock_place", &Config::isleCorner, 0, 3 }, { "icon_size", &Config::iconSize, 0, 2 },
     { "base_theme", &Config::base, 0, 2 }, { "cover_dim", &Config::coverDim, 0, 85 }, { "cover_blur", &Config::coverBlur, 0, 24 },
     { "media_player", &Config::media, 0, 2 }, { "media_position", &Config::mediaPos, 0, 8 }, { "media_size", &Config::mediaSize, 70, 300 },
     { "visualizer", &Config::vis, 0, 2 }, { "visualizer_height", &Config::visHeight, 10, 70 },
@@ -781,7 +782,7 @@ static void dismiss(Card* c) { if (!c->leaving) { c->leaving = GetTickCount64();
 
 static void showToast(const Toast& t) {
     panelNote(t);
-    if (!C.notif || IsIconic(W) || cw < 1) return;
+    if (!C.notif || IsIconic(W) || cw < 1) { dockNote(t, false); return; }
     int live = 0;
     for (auto c : g_cards) if (!c->leaving) live++;
     for (auto c : g_cards) if (!c->leaving && live >= C.maxVisible) { dismiss(c); live--; }
@@ -790,6 +791,9 @@ static void showToast(const Toast& t) {
     c->expire = C.duration > 0 ? c->born + C.duration * 1000ULL : 0;
     g_cards.push_back(c);
     c->y = cardTarget(g_cards.size() - 1);
+    RECT r = { (LONG)(cardX() * S), (LONG)(c->y * S), (LONG)((cardX() + c->w) * S), (LONG)((c->y + c->h) * S) };
+    MapWindowPoints(W, 0, (POINT*)&r, 2);
+    dockNote(t, !dockCovers(r));
     invalidateCard(c);
     armExpiry();
     startAnim();
@@ -1067,7 +1071,7 @@ static void drawBar(Surf& s) {
 
 // ================================================================ settings drawer
 enum Kind { K_LABEL, K_VALUE, K_SELECT, K_SLIDER, K_COLOR, K_SWATCH, K_POS, K_CORNER, K_SEGBOX, K_SEG, K_TOGGLE, K_BUTTON, K_GHOST, K_PILL, K_DETAIL, K_PANEL, K_RULE, K_SECT };
-enum Id { I_NONE, I_SCREEN, I_DPIN, I_DMAG, I_DSIZE, I_FONT, I_SIZE, I_COLOR, I_SWATCH, I_POS, I_24H, I_SEC, I_DATE, I_THEME, I_PICK, I_FIT, I_DIM, I_BLUR, I_NOTIF, I_CORNER, I_DUR, I_MAX, I_REAL, I_LAST, I_MOCK, I_FS, I_HIDE, I_AWAKE, I_RESET, I_UPDATE, I_CLOSE, I_CDIM, I_CBLUR, I_MEDIA, I_MPOS, I_MSIZE, I_VIS, I_VISH, I_VOL, I_FOCUS, I_BREAK, I_LONG, I_IMPORT, I_ADDFILE, I_NEWDESK, I_IMPITEM, I_IMPALL, I_IMPGO, I_DESK, I_BOOT, I_GO, I_SECT };
+enum Id { I_NONE, I_SCREEN, I_DPIN, I_DMAG, I_DSIZE, I_ISLE, I_ISLEAT, I_FONT, I_SIZE, I_COLOR, I_SWATCH, I_POS, I_24H, I_SEC, I_DATE, I_THEME, I_PICK, I_FIT, I_DIM, I_BLUR, I_NOTIF, I_CORNER, I_DUR, I_MAX, I_REAL, I_LAST, I_MOCK, I_FS, I_HIDE, I_AWAKE, I_RESET, I_UPDATE, I_CLOSE, I_CDIM, I_CBLUR, I_MEDIA, I_MPOS, I_MSIZE, I_VIS, I_VISH, I_VOL, I_FOCUS, I_BREAK, I_LONG, I_IMPORT, I_ADDFILE, I_NEWDESK, I_IMPITEM, I_IMPALL, I_IMPGO, I_DESK, I_BOOT, I_GO, I_SECT };
 enum { S_BACK, S_CLOCK, S_MEDIA, S_NOTIF, S_TOOLS, S_LINKS, S_DESK, S_DOCK };  // the parts of the settings; one is open at a time
 struct Item { Kind kind; float x, y, w, h; int id, arg; wstr text; bool on; int v, lo, hi; };
 static std::vector<Item> g_items;
@@ -1168,7 +1172,16 @@ static void buildItems() {
             add(K_LABEL, x, y, w, 17, 0, 0, L"Icon Size"); y += 23;
             int best = 0;
             for (int i = 1; i < 4; i++) if (abs(DOCKSIZE[i] - C.dockSize) < abs(DOCKSIZE[best] - C.dockSize)) best = i;
-            seg({ L"Small", L"Medium", L"Large", L"Extra Large" }, I_DSIZE, best, x, y, w, 26); y += 34;
+            seg({ L"Small", L"Medium", L"Large", L"Extra Large" }, I_DSIZE, best, x, y, w, 26); y += 34 + 14;
+            add(K_LABEL, x, y, w, 17, 0, 0, L"Corner Clock While the Dock Is Hidden"); y += 23;
+            seg({ L"Off", L"Time", L"Alerts", L"Both" }, I_ISLE, C.isle, x, y, w, 26); y += 34;
+            if (C.isle) {
+                y += 8;
+                static const wchar_t* CN[] = { L"Top Left", L"Top Right", L"Bottom Left", L"Bottom Right" };
+                for (int i = 0; i < 4; i++) add(K_CORNER, x + (i % 2) * ((w - 6) / 2 + 6), y + (i / 2) * 38, (w - 6) / 2, 32, I_ISLEAT, i, CN[i], C.isleCorner == i);
+                y += 70 + 8;
+                detail((C.isle & ISLE_ALERTS) && !C.notif ? L"To get alerts, also turn on Show Windows Notifications." : L"It steps aside when the mouse comes near, and stays away from full screen games and videos.", x, w);
+            }
         }
         rule(g_open == S_DOCK);
     }
@@ -1465,7 +1478,7 @@ static void paint() {
 }
 
 // ================================================================ behaviour
-static void applyDock() { dockLook(C.dockSize, C.magnify != 0, C.dockHide != 0, (uint32_t)C.dockScreens); }
+static void applyDock() { dockLook(C.dockSize, C.magnify != 0, C.dockHide != 0, (uint32_t)C.dockScreens); islandLook(C.isle, C.isleCorner); }
 static void applyAwake() {  // a timer or alarm keeps the PC awake, but lets the screen turn off
     SetThreadExecutionState(ES_CONTINUOUS | (C.awake ? ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : toolCounting() ? ES_SYSTEM_REQUIRED : 0));
 }
@@ -2344,6 +2357,8 @@ static void act(Item it) {  // by value: the list is rebuilt while handling
     case I_DPIN: PostMessageW(W, WM_APP_DOCK, DK_PIN, 0); return;
     case I_DMAG: PostMessageW(W, WM_APP_DOCK, DK_MAGNIFY, 0); return;
     case I_DSIZE: PostMessageW(W, WM_APP_DOCK, DK_SIZE, DOCKSIZE[it.arg]); return;
+    case I_ISLE: C.isle = it.arg; applyDock(); saveConfig(); invalidateDrawer(); return;
+    case I_ISLEAT: C.isleCorner = it.arg; applyDock(); saveConfig(); invalidateDrawer(); return;
     case I_BOOT: startupSet(!startupOn()); g_boot = startupOn(); invalidateDrawer(); return;
     case I_GO: setDrawer(false); if (g_desk) leaveDesk(); else { setFullscreen(false); setFullscreen(true); } return;
     case I_UPDATE:
@@ -2353,7 +2368,7 @@ static void act(Item it) {  // by value: the list is rebuilt while handling
     case I_RESET: {  // the dock has its own menu and stays as it is
         const Config old = C;
         C = Config();
-        C.desk = old.desk; C.dockSize = old.dockSize; C.magnify = old.magnify; C.dockHide = old.dockHide; C.dockScreens = old.dockScreens;
+        C.desk = old.desk; C.dockSize = old.dockSize; C.magnify = old.magnify; C.dockHide = old.dockHide; C.dockScreens = old.dockScreens; C.isle = old.isle; C.isleCorner = old.isleCorner;
         iconSizes(); redrawItems(); placeItems(); toolLengths(C.focusMin, C.breakMin, C.longMin); clearCards(); applyAwake(); applyNotif(); applyMedia(); saveConfig(); refresh(true); return;
     }
     default: return;

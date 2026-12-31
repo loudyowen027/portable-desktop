@@ -17,6 +17,9 @@ void dockMoved();                              // the screens changed
 void dockRepaint();                            // the background changed
 bool dockPin(const wstr& file);                // false = it was there already
 bool dockShowApp(const wstr& id, const wstr& name);  // to the open window of an app, or starts it; id = as in its notifications, may be empty
+void dockUnread(int n);                        // notifications the user has not seen, for the clock
+bool dockCovers(const RECT& r);                // an app is in front of this part of the desktop
+void dockNote(const Toast& t, bool seen);      // a banner where the user looks; seen = it can be read on the desktop already
 void dockAsk();                                // Alt+F4 on the desktop: leave or close?
 void dockRaise();                              // brings the desktop in front of the apps
 HWND dockRaised();                             // the dock, while the desktop is in front (Win+D, settings); 0 otherwise

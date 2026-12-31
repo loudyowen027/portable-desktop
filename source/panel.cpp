@@ -541,6 +541,8 @@ struct Calendar : Pane {
         month = 0; scroll = 0;
         const float H = 560;
         show(348, H, at.x - (int)(174 * S), at.y - (int)(H * S), 24, true);
+        for (auto& n : g_notes) n.fresh = false;
+        dockUnread(0);
     }
     void paint(Surf& s) override {
         SYSTEMTIME t;
@@ -607,7 +609,7 @@ struct Calendar : Pane {
     void act(int id, int arg) override {
         if (id == C_PREV || id == C_NEXT) { month += id == C_PREV ? -1 : 1; redraw(); }
         if (id == C_TODAY) { month = 0; redraw(); }
-        if (id == C_CLEAR) { g_notes.clear(); scroll = 0; redraw(); }
+        if (id == C_CLEAR) { g_notes.clear(); dockUnread(0); scroll = 0; redraw(); }
         if (id == C_TOOL) { close(); toolShow(arg); }
         if (id == C_NOTE && arg < (int)g_notes.size()) { const Toast n = g_notes[arg]; close(); if (!dockShowApp(n.id, n.app)) deskOpen(L"ms-actioncenter:", 0); }
         if (id == C_ALL) { close(); deskOpen(L"ms-actioncenter:", 0); }
@@ -650,7 +652,7 @@ struct Tray : Pane {
             const float x = 12 + (i % COLS) * 44.f, y = 12 + (i / COLS) * 44.f;
             if (zone(x, y, 44, 44, 1, all[i].id)) { roundRect(s, x + 2, y + 2, 40, 40, 11, plate(1.5f)); name = all[i].tip; }
             const Surf& p = all[i].img;
-            blit(s, p, (int)roundf((x + 22) * S - p.w / 2.f), (int)roundf((y + 22) * S - p.h / 2.f), 1);
+            glassPic(s, p, (int)roundf((x + 22) * S - p.w / 2.f), (int)roundf((y + 22) * S - p.h / 2.f), darkInk);
         }
         text(s, name, 14, h - 33, w - 28, ink(.8f), font(12, 500, AL_CENTER));
     }
@@ -693,11 +695,24 @@ void panelTray() {
     if (g_trayPane.lines() != g_trayPane.rows && GetForegroundWindow() == g_trayPane.wnd) g_trayPane.open(); else g_trayPane.redraw();
 }
 
+static void tellUnread() { int k = 0; for (auto& n : g_notes) k += n.fresh; dockUnread(k); }
 void panelNote(const Toast& t) {
     g_notes.insert(g_notes.begin(), t);
     for (auto* s : { &g_notes[0].title, &g_notes[0].body }) for (auto& c : *s) if (c < 32) c = ' ';
     if (g_notes.size() > 20) g_notes.pop_back();
+    g_notes[0].fresh = !g_cal.wnd;
     if (g_cal.wnd) g_cal.redraw();
+    tellUnread();
+}
+void panelSeen(const Toast& t) {
+    for (auto& n : g_notes) if (n.app == t.app && !CompareFileTime(&n.time, &t.time)) n.fresh = false;
+    tellUnread();
+}
+void panelSeen(const wstr& aumid, const wstr& exe, const wstr& name) {
+    auto same = [](const wstr& a, const wstr& b) { return !a.empty() && !_wcsicmp(a.c_str(), b.c_str()); };
+    bool any = false;
+    for (auto& n : g_notes) if (n.fresh && (same(n.id, aumid) || same(n.id, exe) || same(n.app, name) || same(n.app, deskName(exe)))) { n.fresh = false; any = true; }
+    if (any) tellUnread();
 }
 
 // ================================================================ Start
@@ -927,13 +942,14 @@ struct Start : Pane {
             icon(p);
             const float g = (size - 32) / 3;
             if (p.icon.p && !p.mini.p) p.mini = shrink(p.icon, (int)roundf(16 * S));
+            if (p.mini.p && glassLost(p.mini, darkInk)) roundRect(s, x + g + (k % 2) * (16 + g) - 1.5f, y + g + (k / 2) * (16 + g) - 1.5f, 19, 19, 5, glassUnder(darkInk));
             if (p.mini.p) blit(s, p.mini, (int)roundf((x + g + (k % 2) * (16 + g)) * S), (int)roundf((y + g + (k / 2) * (16 + g)) * S), 1);
         }
     }
     void face(Surf& s, int i, float x, float y) {  // 40 x 40
         Prog& p = g_progs[i];
         icon(p);
-        if (p.icon.p) blit(s, p.icon, (int)roundf(x * S), (int)roundf(y * S), 1);
+        if (p.icon.p) { if (glassLost(p.icon, darkInk)) roundRect(s, x - 3, y - 3, 46, 46, 13, glassUnder(darkInk)); blit(s, p.icon, (int)roundf(x * S), (int)roundf(y * S), 1); }
         else roundRect(s, x, y, 40, 40, 11, plate());
     }
     std::vector<int> content(int entry) const { std::vector<int> v; for (auto& id : g_home[entry].ids) { const int i = progOf(id); if (i >= 0) v.push_back(i); } return v; }
