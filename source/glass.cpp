@@ -1,0 +1,452 @@
+// Portable Desktop - glass: refraction, light and blur, drawn by the processor; panes and menus made of it.
+#include "glass.h"
+#include <dwmapi.h>
+#include <math.h>
+#include <algorithm>
+using std::min; using std::max;
+
+static const float M = PANE_EDGE;
+
+static float boxDist(float px, float py, float cx, float cy, float hw, float hh, float r) {
+    float dx = fabsf(px - cx) - (hw - r), dy = fabsf(py - cy) - (hh - r);
+    if (dx <= 0 || dy <= 0) return max(dx, dy) - r;
+    return sqrtf(dx * dx + dy * dy) - r;
+}
+
+float glassLuma(const Surf& s, float X, float Y, float W, float H) {
+    if (!s.p) return 0;
+    const int x0 = max(0, (int)(X * S) - s.x), x1 = min(s.w, (int)((X + W) * S) - s.x), y0 = max(0, (int)(Y * S) - s.y), y1 = min(s.h, (int)((Y + H) * S) - s.y);
+    const int dx = max(1, (x1 - x0) / 48), dy = max(1, (y1 - y0) / 24);
+    double sum = 0;
+    int n = 0;
+    for (int y = y0; y < y1; y += dy) for (int x = x0; x < x1; x += dx, n++) { uint32_t c = s.p[(size_t)y * s.w + x]; sum += .3 * ((c >> 16) & 255) + .59 * ((c >> 8) & 255) + .11 * (c & 255); }
+    return n ? (float)(sum / n) : 0;
+}
+
+bool glassScreen(Surf& s) {
+    if (!s.p) return false;
+    HDC from = GetDC(0), to = CreateCompatibleDC(from);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = s.w; bi.bmiHeader.biHeight = -s.h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    void* bits = 0;
+    HBITMAP b = CreateDIBSection(to, &bi, DIB_RGB_COLORS, &bits, 0, 0);
+    bool ok = false;
+    if (b) {
+        HGDIOBJ old = SelectObject(to, b);
+        ok = BitBlt(to, 0, 0, s.w, s.h, from, s.x, s.y, SRCCOPY) != 0;
+        GdiFlush();
+        if (ok) for (size_t i = 0, n = (size_t)s.w * s.h; i < n; i++) s.p[i] = 0xFF000000 | ((uint32_t*)bits)[i];
+        SelectObject(to, old);
+        DeleteObject(b);
+    }
+    DeleteDC(to);
+    ReleaseDC(0, from);
+    return ok;
+}
+
+// Clear glass with a thick, round edge: the edge bends the background inwards and splits its colours a little, and a thin bright line runs along it.
+// Between the edges it stays see-through. It only hides as much as the things on it need to be readable.
+void glassSheet(Surf& s, const Surf& back, float X, float Y, float WW, float HH, float R, bool darkInk, float body) {
+    if (!s.p) return;
+    const float x0 = X * S - s.x, y0 = Y * S - s.y, x1 = x0 + WW * S, y1 = y0 + HH * S, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2, cx = x0 + hw, cy = y0 + hh, r = min(R * S, min(hw, hh));
+    const float lens = min(26 * S, min(hw, hh) * .85f), bend = min(46 * S, min(hw, hh) * 1.7f), full = y1 - y0;
+    const float mean = back.p ? glassLuma(back, X, Y, WW, HH) : 60;
+    const float want = darkInk ? 192.f + 14 * body : 122.f - 20 * body, veilTo = darkInk ? 252.f : 24.f;
+    const float veil = max(.03f + .05f * body, min(.62f, darkInk ? (want - mean) / max(1.f, veilTo - mean) : (mean - want) / max(1.f, mean - veilTo)));
+    const float knee = darkInk ? 176.f : 148.f - 22 * body, soft = .55f - .2f * body, flat = .22f * body, milk = darkInk ? .06f : .075f;
+    const int bx = s.x - back.x, by = s.y - back.y;
+    auto pick = [&](float x, float y, int shift) {
+        x = max(0.f, min(back.w - 1.001f, x - .5f + bx)); y = max(0.f, min(back.h - 1.001f, y - .5f + by));
+        const int ix = (int)x, iy = (int)y;
+        const float u = x - ix, v = y - iy;
+        const uint32_t* q = back.p + (size_t)iy * back.w + ix;
+        auto c = [&](const uint32_t* a) { return (float)((*a >> shift) & 255); };
+        return (c(q) * (1 - u) + c(q + 1) * u) * (1 - v) + (c(q + back.w) * (1 - u) + c(q + back.w + 1) * u) * v;
+    };
+    uint32_t grain = 0x9E3779B9;
+    for (int y = max(0, (int)y0); y < min(s.h, (int)ceilf(y1)); y++) for (int x = max(0, (int)x0); x < min(s.w, (int)ceilf(x1)); x++) {
+        const float px = x + .5f, py = y + .5f, in = -boxDist(px, py, cx, cy, hw, hh, r), cover = min(1.f, in + .5f);
+        if (cover <= 0) continue;
+        float v[3] = { 40, 40, 46 }, rim = 0;
+        if (in < lens) {
+            float nx = boxDist(px + 1, py, cx, cy, hw, hh, r) - boxDist(px - 1, py, cx, cy, hw, hh, r), ny = boxDist(px, py + 1, cx, cy, hw, hh, r) - boxDist(px, py - 1, cx, cy, hw, hh, r);
+            const float l = sqrtf(nx * nx + ny * ny) + 1e-4f, t = 1 - max(0.f, in) / lens, d = t * t * bend;
+            nx /= l; ny /= l;
+            if (back.p) for (int i = 0; i < 3; i++) { const float k = d * (i == 0 ? .86f : i == 1 ? 1.f : 1.16f); v[i] = pick(px - nx * k, py - ny * k, 16 - i * 8); }
+            const float light = fabsf(nx * .55f + ny * .84f), lit = .30f + .62f * light * light * light;  // the light comes from the top left and leaves at the bottom right
+            const float fine = max(0.f, min(1.f, 1.35f * S - in)), glow = t * t * t * t * t;
+            rim = fine * lit + glow * (.05f + .13f * light);
+        } else if (back.p) { const uint32_t c = back.p[(size_t)max(0, min(back.h - 1, y + by)) * back.w + max(0, min(back.w - 1, x + bx))]; for (int i = 0; i < 3; i++) v[i] = (float)((c >> (16 - i * 8)) & 255); }
+        const float lum = .3f * v[0] + .59f * v[1] + .11f * v[2];
+        // what is behind keeps its colour, but its brightest (or darkest) spots come closer to the rest, or the text on them would get lost
+        float to = lum + (mean - lum) * flat;
+        if (!darkInk && to > knee) to = knee + (to - knee) * soft;
+        if (darkInk && to < knee) to = knee + (to - knee) * soft;
+        const float top = max(0.f, 1 - (py - y0) / max(1.f, min(full, 60 * S))), w = min(1.f, milk + .05f * top * top + rim), a = cover * min(1.f, .97f + .03f * body);
+        grain ^= grain << 13; grain ^= grain >> 17; grain ^= grain << 5;
+        const float noise = ((grain & 255) / 255.f - .5f) * 2.6f;
+        const uint32_t oa = (uint32_t)(a * 255 + .5f);
+        uint32_t o = oa << 24;
+        for (int i = 0; i < 3; i++) {
+            float q = max(0.f, min(255.f, to + (v[i] - lum) * 1.5f));
+            q += (veilTo - q) * veil;
+            q += (255 - q) * w + noise;
+            o |= min(oa, (uint32_t)(max(0.f, min(255.f, q)) * a + .5f)) << (16 - i * 8);
+        }
+        const uint32_t was = s.p[(size_t)y * s.w + x], k = 255 - oa;  // the shadow is already there
+        s.p[(size_t)y * s.w + x] = o + (((was >> 24) * k / 255) << 24);
+    }
+}
+
+// ================================================================ icons, drawn in a 24 x 24 grid
+void glassIcon(Surf& s, int ico, float X, float Y, float size, Col c) {
+    if (s.shade > 0 && c.rgb == 0xFFFFFF) { const float d = s.shade; s.shade = 0; glassIcon(s, ico, X, Y + 1 / S, size, { 0, c.a * d }); s.shade = d; }
+    const float k = size / 24, w = max(1.3f, 1.9f * k);
+    auto L = [&](std::initializer_list<float> p, bool closed = false) { float q[64]; int n = 0; for (float v : p) { q[n] = (n % 2 ? Y : X) + v * k; n++; } line(s, q, n / 2, closed, w, c); };
+    auto A = [&](float cx, float cy, float r, float from, float to) {  // degrees, clockwise from the right
+        float q[52];
+        for (int i = 0; i < 26; i++) { const float a = (from + (to - from) * i / 25) * .0174533f; q[i * 2] = X + (cx + cosf(a) * r) * k; q[i * 2 + 1] = Y + (cy + sinf(a) * r) * k; }
+        line(s, q, 26, false, w, c);
+    };
+    auto O = [&](float cx, float cy, float r, bool fill = false) { circle(s, X + cx * k, Y + cy * k, r * k, fill ? 0 : w, c); };
+    switch (ico) {
+    case IC_WIFI: A(12, 19, 13, 225, 315); A(12, 19, 8.5f, 225, 315); O(12, 18.5f, 1.8f, true); break;
+    case IC_BT: L({ 6.5f, 7.5f, 17, 16.5f, 12, 21, 12, 3, 17, 7.5f, 6.5f, 16.5f }); break;
+    case IC_SOUND: case IC_MUTE:
+        L({ 3.5f, 9.5f, 7, 9.5f, 11.5f, 5.5f, 11.5f, 18.5f, 7, 14.5f, 3.5f, 14.5f }, true);
+        if (ico == IC_MUTE) { L({ 15.5f, 9.5f, 20.5f, 14.5f }); L({ 20.5f, 9.5f, 15.5f, 14.5f }); }
+        else { A(12, 12, 4.5f, -42, 42); A(12, 12, 8.5f, -45, 45); }
+        break;
+    case IC_SUN: O(12, 12, 4); for (int i = 0; i < 8; i++) { const float a = i * .785398f; L({ 12 + cosf(a) * 7.3f, 12 + sinf(a) * 7.3f, 12 + cosf(a) * 9.6f, 12 + sinf(a) * 9.6f }); } break;
+    case IC_BATTERY: L({ 2.5f, 7.5f, 18.5f, 7.5f, 18.5f, 16.5f, 2.5f, 16.5f }, true); L({ 21.5f, 10.5f, 21.5f, 13.5f }); break;
+    case IC_SHOT: L({ 4, 8.5f, 4, 4, 8.5f, 4 }); L({ 15.5f, 4, 20, 4, 20, 8.5f }); L({ 20, 15.5f, 20, 20, 15.5f, 20 }); L({ 8.5f, 20, 4, 20, 4, 15.5f }); O(12, 12, 3); break;
+    case IC_GEAR: {
+        O(12, 12, 3.2f);
+        static const float off[] = { -.26f, -.17f, .17f, .26f }, rad[] = { 7.4f, 10, 10, 7.4f };
+        float q[64]; int n = 0;
+        for (int i = 0; i < 8; i++) for (int j = 0; j < 4; j++) { const float a = i * .785398f + off[j]; q[n++] = X + (12 + cosf(a) * rad[j]) * k; q[n++] = Y + (12 + sinf(a) * rad[j]) * k; }
+        line(s, q, 32, true, w, c);
+        break;
+    }
+    case IC_POWER: A(12, 13, 8, -52, 232); L({ 12, 3.5f, 12, 12 }); break;
+    case IC_SEARCH: O(10.5f, 10.5f, 6.5f); L({ 15.3f, 15.3f, 20.5f, 20.5f }); break;
+    case IC_LEFT: L({ 14.5f, 5.5f, 8, 12, 14.5f, 18.5f }); break;
+    case IC_RIGHT: L({ 9.5f, 5.5f, 16, 12, 9.5f, 18.5f }); break;
+    case IC_LOCK: L({ 5.5f, 11, 18.5f, 11, 18.5f, 20.5f, 5.5f, 20.5f }, true); A(12, 8.5f, 4.2f, 180, 360); L({ 7.8f, 8.5f, 7.8f, 11 }); L({ 16.2f, 8.5f, 16.2f, 11 }); break;
+    case IC_AWAKE: L({ 4, 9, 17, 9, 17, 14, 15, 18.5f, 6, 18.5f, 4, 14 }, true); A(17.5f, 12, 3, -80, 80); L({ 8, 3, 8, 6 }); L({ 13, 3, 13, 6 }); break;
+    case IC_FOLDER: L({ 3, 6, 9.5f, 6, 11.5f, 8.5f, 21, 8.5f, 21, 19, 3, 19 }, true); break;
+    case IC_TASKS: L({ 2.5f, 13, 7, 13, 10, 5.5f, 14, 19, 17, 13, 21.5f, 13 }); break;
+    case IC_CHECK: L({ 5, 12.5f, 10, 17.5f, 19.5f, 7 }); break;
+    case IC_CLOCK: O(12, 12, 9); L({ 12, 6.5f, 12, 12, 15.8f, 14 }); break;
+    case IC_TIMER: L({ 6, 3, 18, 3 }); L({ 6, 21, 18, 21 }); L({ 7.5f, 3, 7.5f, 7, 16.5f, 17, 16.5f, 21 }); L({ 16.5f, 3, 16.5f, 7, 7.5f, 17, 7.5f, 21 }); break;
+    case IC_STOPWATCH: O(12, 13.5f, 7.8f); L({ 12, 13.5f, 12, 9 }); L({ 9.5f, 2.5f, 14.5f, 2.5f }); L({ 12, 2.5f, 12, 5.5f }); break;
+    case IC_FOCUS: O(12, 12, 9); O(12, 12, 4.6f); O(12, 12, 1.2f, true); break;
+    case IC_ALARM: O(12, 13, 7.5f); L({ 12, 8.8f, 12, 13, 15, 14.8f }); L({ 3, 6.5f, 6.8f, 3.4f }); L({ 21, 6.5f, 17.2f, 3.4f }); break;
+    case IC_BELL: L({ 5, 17, 6.5f, 15, 6.5f, 10.5f, 8, 6.8f, 12, 5, 16, 6.8f, 17.5f, 10.5f, 17.5f, 15, 19, 17 }, true); L({ 10.3f, 20, 13.7f, 20 }); break;
+    case IC_PIN: O(12, 9, 5); L({ 12, 14, 12, 21 }); break;
+    case IC_CLOSE: L({ 6, 6, 18, 18 }); L({ 18, 6, 6, 18 }); break;
+    case IC_PREV: L({ 18.5f, 6, 10, 12, 18.5f, 18 }, true); L({ 6, 6, 6, 18 }); break;
+    case IC_NEXT: L({ 5.5f, 6, 14, 12, 5.5f, 18 }, true); L({ 18, 6, 18, 18 }); break;
+    case IC_PLAY: L({ 7.5f, 5, 19, 12, 7.5f, 19 }, true); break;
+    case IC_PAUSE: L({ 8, 5.5f, 8, 18.5f }); L({ 16, 5.5f, 16, 18.5f }); break;
+    case IC_PLUS: L({ 12, 5, 12, 19 }); L({ 5, 12, 19, 12 }); break;
+    case IC_HIDE: A(12, 17, 10.5f, 218, 322); A(12, 7, 10.5f, 38, 142); O(12, 12, 2.6f); L({ 5, 20, 19, 4 }); break;
+    }
+}
+
+// ================================================================ panes
+enum { PT_ANIM = 1, PT_TICK, PT_WATCH };
+static bool g_menu;         // a menu is open: the pane it belongs to stays
+bool glassMenuOpen() { return g_menu; }
+
+static LRESULT CALLBACK paneProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    Pane* p = (Pane*)GetWindowLongPtrW(h, GWLP_USERDATA);
+    return p && p->wnd == h ? p->proc(m, w, l) : DefWindowProcW(h, m, w, l);
+}
+
+bool Pane::show(float W, float H, int left, int top, float round, bool active, float body) {
+    if (wnd) { close(); if (auto f = SYS("dwmapi.dll", DwmFlush)) f(); }  // it must not see itself in the glass
+    static bool known;
+    if (!known) {
+        known = true;
+        WNDCLASSW c = {};
+        c.lpfnWndProc = paneProc; c.hInstance = GetModuleHandleW(0); c.lpszClassName = APP_ID L"Glass";
+        RegisterClassW(&c);
+    }
+    MONITORINFO mi = { sizeof mi };
+    POINT at = { left + (int)(W * S / 2), top + (int)(H * S / 2) };
+    GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
+    const int edge = (int)(6 * S);
+    left = max((int)mi.rcMonitor.left + edge, min((int)mi.rcMonitor.right - edge - (int)(W * S), left));
+    top = max((int)mi.rcMonitor.top + edge, min((int)mi.rcMonitor.bottom - edge - (int)(H * S), top));
+    const int m = (int)ceilf(M * S), pw = (int)ceilf(W * S) + 2 * m, ph = (int)ceilf(H * S) + 2 * m;
+    w = W; h = H; px = left - m; py = top - m;
+
+    Surf back;
+    back.alloc(px, py, pw, ph);
+    if (!back.p) return false;
+    glassScreen(back);
+    blurColor(back, (int)((tiles.empty() ? 6 + 5 * body : 7) * S));
+    back.x = back.y = -m;
+    back.unclip();
+    darkInk = glassLuma(back, 0, 0, W, H) > 142;
+    base.alloc(-m, -m, pw, ph);
+    dc = CreateCompatibleDC(0);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = pw; bi.bmiHeader.biHeight = -ph; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    void* bits = 0;
+    bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, 0, 0);
+    if (!bmp || !base.p) { back.release(); base.release(); if (bmp) DeleteObject(bmp); DeleteDC(dc); bmp = 0; dc = 0; return false; }
+    SelectObject(dc, bmp);
+    s = Surf(); s.x = s.y = -m; s.w = pw; s.h = ph; s.p = (uint32_t*)bits; s.unclip();
+    memset(base.p, 0, (size_t)pw * ph * 4);
+    s.shade = darkInk ? 0 : .34f;
+    if (tiles.empty()) {
+        softShadow(base, 0, 6, W, H, round, 18, .26f);
+        glassSheet(base, back, 0, 0, W, H, round, darkInk, body);
+    } else {
+        for (auto& t : tiles) softShadow(base, t.x, t.y + 3, t.w, t.h, t.r, 12, .22f);
+        for (auto& t : tiles) glassSheet(base, back, t.x, t.y, t.w, t.h, t.r, darkInk, body);
+    }
+    back.release();
+
+    hot = held = {}; closing = carrying = false; born = GetTickCount64();
+    wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (active ? 0 : WS_EX_NOACTIVATE), APP_ID L"Glass", L"", WS_POPUP, px, py, pw, ph, 0, 0, GetModuleHandleW(0), 0);
+    if (!wnd) { base.release(); DeleteObject(bmp); DeleteDC(dc); bmp = 0; dc = 0; s = Surf(); return false; }
+    SetWindowLongPtrW(wnd, GWLP_USERDATA, (LONG_PTR)this);
+    redraw();
+    ShowWindow(wnd, SW_SHOWNA);
+    if (active) { SetForegroundWindow(wnd); SetFocus(wnd); }
+    SetTimer(wnd, PT_ANIM, 10, 0);
+    SetTimer(wnd, PT_TICK, 500, 0);
+    return true;
+}
+void Pane::close() {
+    if (!wnd || closing) return;
+    closing = true;
+    HWND d = wnd;
+    wnd = 0;
+    closedAt = GetTickCount64();
+    DestroyWindow(d);
+    DeleteDC(dc); DeleteObject(bmp);
+    dc = 0; bmp = 0; s = Surf();
+    base.release();
+    zones.clear();
+    closed();
+}
+void Pane::redraw() {
+    if (!wnd) return;
+    GdiFlush();
+    memcpy(s.p, base.p, (size_t)s.w * s.h * 4);
+    s.unclip();
+    zones.clear();
+    paint(s);
+    present();
+}
+void Pane::present() {
+    const float t = min(1.f, (GetTickCount64() - born) / 150.f), e = 1 - (1 - t) * (1 - t) * (1 - t);
+    POINT at = { px, py + (int)((1 - e) * 12 * S) }, from = { 0, 0 };
+    SIZE z = { s.w, s.h };
+    BLENDFUNCTION f = { AC_SRC_OVER, 0, (BYTE)(e * 255), AC_SRC_ALPHA };
+    UpdateLayeredWindow(wnd, 0, &at, &z, dc, &from, 0, &f, ULW_ALPHA);
+}
+bool Pane::zone(float x, float y, float W, float H, int id, int arg, int slide) {
+    const float y0 = max(y, s.cy0 / S), y1 = min(y + H, s.cy1 / S);  // only the part that can be seen
+    if (y1 <= y0) return false;
+    zones.push_back({ x, y0, W, y1 - y0, id, arg, slide });
+    return hot.id == id && hot.arg == arg;
+}
+LRESULT Pane::proc(UINT m, WPARAM wp, LPARAM l) {
+    const float x = GET_X_LPARAM(l) / S - ceilf(M * S) / S, y = GET_Y_LPARAM(l) / S - ceilf(M * S) / S;
+    auto at = [&] { for (size_t i = zones.size(); i--;) { const Zone& z = zones[i]; if (x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h) return z; } return Zone{}; };
+    auto along = [&] { return max(0.f, min(1.f, held.slide == 2 ? 1 - (y - held.y) / held.h : (x - held.x) / held.w)); };
+    switch (m) {
+    case WM_ERASEBKGND: return 1;
+    case WM_NCHITTEST: {
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        const int e = (int)ceilf(M * S);
+        if (through && (p.x < px + e || p.y < py + e || p.x >= px + e + (int)(w * S) || p.y >= py + e + (int)(h * S))) return HTTRANSPARENT;
+        break;
+    }
+    case WM_MOUSEACTIVATE: if (GetWindowLongPtrW(wnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) return MA_NOACTIVATE; break;
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, wnd, 0 };
+        TrackMouseEvent(&t);
+        if (held.id && held.slide == SL_CARRY) {
+            if (!carrying && fabsf(x - downX) + fabsf(y - downY) > 7) carrying = true;
+            if (carrying) { carry(x, y, 0); return 0; }
+        } else if (held.id && held.slide) { drag(held.id, along(), false); return 0; }
+        const Zone z = at();
+        if (z.id != hot.id || z.arg != hot.arg) { hot = z; redraw(); }
+        return 0;
+    }
+    case WM_MOUSELEAVE: if (hot.id && !held.id) { hot = {}; redraw(); } return 0;
+    case WM_LBUTTONDOWN:
+        if (x < 0 || y < 0 || x >= w || y >= h) { close(); return 0; }  // its shadow
+        held = at(); downX = x; downY = y; carrying = false;
+        SetCapture(wnd);
+        if (held.id && held.slide && held.slide != SL_CARRY) drag(held.id, along(), false);
+        return 0;
+    case WM_LBUTTONUP: {
+        const Zone was = held, now = at();
+        const bool slider = was.slide && was.slide != SL_CARRY;
+        if (was.id && slider) drag(was.id, along(), true);
+        if (carrying) { carrying = false; carry(x, y, 1); held = {}; if (wnd) ReleaseCapture(); return 0; }
+        held = {};
+        ReleaseCapture();
+        if (was.id && !slider && was.id == now.id && was.arg == now.arg) act(was.id, was.arg);
+        return 0;
+    }
+    case WM_CAPTURECHANGED: if (carrying) { carrying = false; carry(x, y, 2); } held = {}; return 0;
+    case WM_RBUTTONUP: { const Zone z = at(); if (z.id) context(z.id, z.arg); return 0; }
+    case WM_MOUSEWHEEL: wheel(GET_WHEEL_DELTA_WPARAM(wp)); return 0;
+    case WM_SETCURSOR: SetCursor(LoadCursorW(0, hot.id ? IDC_HAND : IDC_ARROW)); return TRUE;
+    case WM_KEYDOWN: if (!key(wp) && wp == VK_ESCAPE) close(); return 0;
+    case WM_CHAR: type((wchar_t)wp); return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE) KillTimer(wnd, PT_WATCH);
+        else if (!g_menu) { if (stays()) SetTimer(wnd, PT_WATCH, 50, 0); else close(); }
+        return 0;
+    case WM_TIMER:
+        if (wp == PT_WATCH) { watch(); return 0; }
+        if (wp == PT_TICK) tick();
+        if (wp == PT_ANIM) { if (GetTickCount64() - born >= 150) KillTimer(wnd, PT_ANIM); present(); }
+        return 0;
+    }
+    if (other(m, wp, l)) return 0;
+    return DefWindowProcW(wnd, m, wp, l);
+}
+
+// ================================================================ menus
+static const float ROW = 29, GAPROW = 11, PAD = 7;
+struct MenuPane : Pane {
+    const std::vector<MenuItem>* items = 0;
+    MenuPane* child = 0;
+    int pick = -1, open = -1, at = -1, result = 0;  // pick = lit row; at = row under the mouse; open = row whose own menu is out
+    bool done = false;
+    ULONGLONG since = 0;
+    static TextOpt font() { TextOpt o; o.size = 13; o.weight = 500; return o; }
+    bool line(int i) const { return !(*items)[i].id && (*items)[i].sub.empty(); }
+    float rowY(int n) const { float y = PAD; for (int i = 0; i < n; i++) y += line(i) ? GAPROW : ROW; return y; }
+    SIZE size() const {
+        float wide = 176;
+        for (auto& i : *items) { const float t = textSize(i.text, 420, font()).cx / S, u = i.hint.empty() ? 0 : textSize(i.hint, 200, font()).cx / S + 24; wide = max(wide, t + u + 62); }
+        return { (LONG)ceilf(wide), (LONG)ceilf(rowY((int)items->size()) + PAD) };
+    }
+    void paint(Surf& s) override {
+        for (int i = 0; i < (int)items->size(); i++) {
+            const MenuItem& m = (*items)[i];
+            const float y = rowY(i);
+            if (line(i)) { fillRect(s, 14, y + GAPROW / 2 - .5f, w - 28, 1, ink(.14f)); continue; }
+            zone(4, y, w - 8, ROW, i + 1);
+            const bool on = (i == pick || i == open) && !m.off;
+            if (on) roundRect(s, PAD, y, w - 2 * PAD, ROW, 9, { 0x0A84FF, .92f });
+            const Col c = on ? Col{ 0xFFFFFF, 1 } : ink(m.off ? .38f : .95f);
+            if (m.check) glassIcon(s, IC_CHECK, 13, y + 8, 13, c);
+            text(s, m.text, 32, y + 5.5f, w - 50, c, font());
+            TextOpt o = font(); o.align = AL_RIGHT;
+            if (!m.hint.empty()) text(s, m.hint, 32, y + 5.5f, w - 50, { c.rgb, c.a * .6f }, o);
+            if (!m.sub.empty()) glassIcon(s, IC_RIGHT, w - 27, y + 8, 13, c);
+        }
+    }
+    void choose(int i) {
+        const MenuItem& m = (*items)[i];
+        if (m.off || line(i)) return;
+        if (!m.sub.empty()) { openSub(i); return; }
+        result = m.id; done = true;
+    }
+    void openSub(int i) {
+        if (!child || open == i) return;
+        child->close();
+        child->items = &(*items)[i].sub; child->pick = child->open = child->at = -1; child->since = 0;
+        const SIZE z = child->size();
+        RECT r;
+        GetWindowRect(wnd, &r);
+        const int m = (int)ceilf(M * S);
+        MONITORINFO mi = { sizeof mi };
+        GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST), &mi);
+        int x = r.right - m - (int)(4 * S);
+        if (x + z.cx * S > mi.rcMonitor.right - 6 * S) x = r.left + m - (int)((z.cx - 4) * S);
+        open = i;
+        child->show((float)z.cx, (float)z.cy, x, r.top + m + (int)((rowY(i) - PAD) * S), 14, false);
+        redraw();
+    }
+    void act(int id, int) override { choose(id - 1); }
+    void hover(int i) {  // the mouse is on this row
+        if (i == at) return;
+        at = i; since = GetTickCount64();
+        if (i >= 0 || open < 0) pick = i;
+        redraw();
+        SetTimer(wnd, 9, 130, 0);
+    }
+    bool other(UINT m, WPARAM, LPARAM) override { return m == WM_CONTEXTMENU; }
+};
+struct MenuState { MenuPane root, sub; };
+
+static int nextRow(const MenuPane& p, int from, int step) {
+    const int n = (int)p.items->size();
+    for (int k = 0, i = from; k < n; k++) {
+        i = i < 0 ? (step > 0 ? 0 : n - 1) : (i + step + n) % n;
+        if (!p.line(i) && !(*p.items)[i].off) return i;
+    }
+    return -1;
+}
+
+int glassMenu(const std::vector<MenuItem>& items, POINT at, int how) {
+    if (g_menu || items.empty()) return 0;
+    g_menu = true;
+    HWND was = GetForegroundWindow();
+    MenuState st;
+    MenuPane &root = st.root, &sub = st.sub;
+    root.items = &items; root.child = &sub;
+    const SIZE z = root.size();
+    int x = at.x, y = at.y;
+    if (how == MENU_ABOVE) { x -= (int)(z.cx * S / 2); y -= (int)(z.cy * S); }
+    else {
+        MONITORINFO mi = { sizeof mi };
+        GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
+        if (x + z.cx * S > mi.rcMonitor.right) x -= (int)(z.cx * S);
+        if (y + z.cy * S > mi.rcMonitor.bottom) y -= (int)(z.cy * S);
+    }
+    root.show((float)z.cx, (float)z.cy, x, y, 14, true);
+    MSG m, after = {};
+    const HWND first = GetForegroundWindow();
+    while (root.wnd && !root.done && !sub.done) {
+        const BOOL g = GetMessageW(&m, 0, 0, 0);
+        if (g <= 0) { if (!g) PostQuitMessage((int)m.wParam); break; }
+        MenuPane* on = m.hwnd == root.wnd ? &root : sub.wnd && m.hwnd == sub.wnd ? &sub : 0;
+        if (!on && (m.message == WM_LBUTTONDOWN || m.message == WM_RBUTTONDOWN || m.message == WM_MBUTTONDOWN || m.message == WM_NCLBUTTONDOWN)) { after = m; break; }
+        if (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) {
+            MenuPane& p = sub.wnd && sub.pick >= 0 ? sub : root;
+            const WPARAM k = m.wParam;
+            if (k == VK_ESCAPE || k == VK_MENU || k == VK_F10) { if (&p == &sub && k == VK_ESCAPE) { sub.close(); root.open = -1; root.redraw(); } else break; }
+            else if (k == VK_DOWN || k == VK_UP) { p.pick = nextRow(p, p.pick, k == VK_DOWN ? 1 : -1); p.redraw(); }
+            else if ((k == VK_RETURN || k == VK_SPACE) && p.pick >= 0) { const bool more = !(*p.items)[p.pick].sub.empty(); p.choose(p.pick); if (more && sub.wnd) { sub.pick = nextRow(sub, -1, 1); sub.redraw(); } }
+            else if (k == VK_RIGHT && &p == &root && root.pick >= 0 && !items[root.pick].sub.empty()) { root.openSub(root.pick); if (sub.wnd) { sub.pick = nextRow(sub, -1, 1); sub.redraw(); } }
+            else if (k == VK_LEFT && &p == &sub) { sub.close(); root.pick = root.open; root.open = -1; root.redraw(); }
+            continue;
+        }
+        if (m.message == WM_TIMER && m.wParam == 9 && on) {  // resting on a row opens or closes the menu next to it
+            KillTimer(m.hwnd, 9);
+            if (on == &root && root.at >= 0 && root.at != root.open) {
+                if (!items[root.at].sub.empty()) root.openSub(root.at);
+                else if (root.open >= 0) { sub.close(); root.open = -1; root.redraw(); }
+            }
+            continue;
+        }
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+        if (on && on->wnd && (m.message == WM_MOUSEMOVE || m.message == WM_MOUSELEAVE)) on->hover(on->hot.id - 1);
+        if (!root.wnd) break;
+        const HWND f = GetForegroundWindow();
+        if (f && f != first && f != root.wnd) break;  // the user went to another window
+    }
+    const int c = root.done ? root.result : sub.done ? sub.result : 0;
+    const bool mine = root.wnd && GetForegroundWindow() == root.wnd;
+    sub.close();
+    if (mine && was && IsWindow(was)) SetForegroundWindow(was);
+    root.close();
+    g_menu = false;
+    if (after.hwnd) PostMessageW(after.hwnd, after.message, after.wParam, after.lParam);
+    return c;
+}

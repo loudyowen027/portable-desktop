@@ -1,0 +1,285 @@
+// Portable Desktop - desktops: storage, shortcut files, icons and opening things.
+#include "desk.h"
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <algorithm>
+using std::min; using std::max;
+
+std::vector<DeskPage> g_pages;
+int g_page;
+static wstr g_dir;
+static int g_nextPage = 1, g_nextItem = 1;
+
+static const struct { const char* k; int DeskPage::*v; int lo, hi; } KEYS[] = {
+    { "id", &DeskPage::id, 0, 1 << 30 }, { "theme", &DeskPage::theme, 0, 3 }, { "base_theme", &DeskPage::base, 0, 2 }, { "contain", &DeskPage::contain, 0, 1 },
+    { "dim", &DeskPage::dim, 0, 85 }, { "blur", &DeskPage::blur, 0, 24 }, { "cover_dim", &DeskPage::coverDim, 0, 85 }, { "cover_blur", &DeskPage::coverBlur, 0, 24 },
+};
+
+int deskNewItem() { return g_nextItem++; }
+int deskNewId() { return g_nextPage++; }
+
+// ================================================================ storage
+static wstr oneLine(wstr s) { for (auto& c : s) if (c < 32) c = ' '; return s; }
+
+void deskSave() {
+    std::string o = "current=" + std::to_string(g_page) + "\r\nnext=" + std::to_string(g_nextPage) + "\r\n";
+    for (auto& p : g_pages) {
+        o += "\r\npage=" + utf8(oneLine(p.name)) + "\r\n";
+        for (auto& k : KEYS) o += std::string(k.k) + "=" + std::to_string(p.*k.v) + "\r\n";
+        o += "color=" + std::to_string(p.color) + "\r\nwallpaper=" + utf8(p.wallpaper) + "\r\n";
+        for (auto& i : p.items) o += "item=" + std::to_string(i.col) + "\t" + std::to_string(i.row) + "\t" + utf8(oneLine(i.name)) + "\t" + utf8(i.path) + "\r\n";
+    }
+    CreateDirectoryW(g_dir.c_str(), 0);
+    writeFile(g_dir + L"\\desktops.ini", o);
+}
+
+void deskLoad(const wstr& dir) {
+    g_dir = dir;
+    const wstr f = dir + L"\\desktops.ini";
+    std::string s = readFile(f);
+    int cur = 0;
+    for (size_t p = 0; p < s.size();) {
+        size_t e = s.find('\n', p);
+        if (e == std::string::npos) e = s.size();
+        std::string l = s.substr(p, e - p);
+        p = e + 1;
+        while (!l.empty() && l.back() == '\r') l.pop_back();
+        size_t q = l.find('=');
+        if (q == std::string::npos) continue;
+        std::string k = l.substr(0, q), v = l.substr(q + 1);
+        if (k == "current") cur = atoi(v.c_str());
+        if (k == "next") g_nextPage = max(1, atoi(v.c_str()));
+        if (k == "page" && g_pages.size() < MAX_PAGES) { g_pages.push_back(DeskPage()); g_pages.back().name = utf16(v.c_str()); }
+        if (g_pages.empty()) continue;
+        DeskPage& d = g_pages.back();
+        for (auto& i : KEYS) if (k == i.k) d.*i.v = max(i.lo, min(i.hi, atoi(v.c_str())));
+        if (k == "color") d.color = strtoul(v.c_str(), 0, 10) & 0xFFFFFF;
+        if (k == "wallpaper") d.wallpaper = utf16(v.c_str());
+        if (k == "item") {
+            size_t a = v.find('\t'), b = a == std::string::npos ? a : v.find('\t', a + 1), c = b == std::string::npos ? b : v.find('\t', b + 1);
+            if (c == std::string::npos) continue;
+            DeskItem i;
+            i.id = g_nextItem++;
+            i.col = max(-1, atoi(v.c_str())); i.row = max(-1, atoi(v.c_str() + a + 1));
+            i.name = utf16(v.substr(b + 1, c - b - 1).c_str()); i.path = utf16(v.substr(c + 1).c_str());
+            if (!i.path.empty()) d.items.push_back(i);
+        }
+    }
+    if (g_pages.empty()) {
+        CopyFileW(f.c_str(), (f + L".bak").c_str(), FALSE);  // only does something when the file exists but cannot be understood
+        DeskPage d;
+        d.name = L"Desktop 1";
+        g_pages.push_back(d);
+    }
+    for (auto& p : g_pages) g_nextPage = max(g_nextPage, p.id + 1);
+    g_page = max(0, min((int)g_pages.size() - 1, cur));
+}
+
+// ================================================================ shortcut files
+static wstr extension(const wstr& f) {
+    size_t d = f.rfind(L'.'), s = f.rfind(L'\\');
+    return d == wstr::npos || (s != wstr::npos && d < s) ? L"" : f.substr(d);
+}
+static bool isLink(const wstr& f) {
+    wstr e = extension(f);
+    return !_wcsicmp(e.c_str(), L".lnk") || !_wcsicmp(e.c_str(), L".url") || !_wcsicmp(e.c_str(), L".appref-ms");
+}
+wstr deskName(const wstr& file) {
+    wstr f = file;
+    while (f.size() > 1 && f.back() == L'\\') f.pop_back();
+    DWORD a = GetFileAttributesW(file.c_str());
+    bool folder = a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+    size_t s = f.rfind(L'\\');
+    wstr n = s == wstr::npos ? f : f.substr(s + 1), e = extension(f);
+    if (!folder && (isLink(f) || !_wcsicmp(e.c_str(), L".exe")) && n.size() > e.size()) n.resize(n.size() - e.size());
+    return n;
+}
+
+static wstr linkDir() { return g_dir + L"\\shortcuts"; }
+
+bool deskMake(const wstr& file, DeskItem& out) {
+    DWORD a = GetFileAttributesW(file.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) return false;
+    out = DeskItem();
+    out.id = g_nextItem++;
+    out.name = deskName(file);
+    out.path = file;
+    if (isLink(file) && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
+        CreateDirectoryW(g_dir.c_str(), 0);
+        CreateDirectoryW(linkDir().c_str(), 0);
+        for (int n = 1; n < 1000; n++) {
+            wstr to = linkDir() + L"\\" + out.name + (n > 1 ? L" (" + std::to_wstring(n) + L")" : L"") + extension(file);
+            if (CopyFileW(file.c_str(), to.c_str(), TRUE)) { out.path = to; break; }
+            if (GetLastError() != ERROR_FILE_EXISTS) break;  // cannot copy: use the original
+        }
+    }
+    return true;
+}
+
+void deskFree(DeskItem& i) { i.icon.release(); i.img.release(); i.asked = 0; }
+
+void deskDiscard(DeskItem& i) {
+    deskFree(i);
+    const wstr d = linkDir() + L"\\";
+    if (_wcsnicmp(i.path.c_str(), d.c_str(), d.size())) return;  // never touch a file that is not our own copy
+    wstr from = i.path + wstr(1, 0);  // the list of names ends with an extra zero
+    SHFILEOPSTRUCTW op = {};
+    op.wFunc = FO_DELETE; op.pFrom = from.c_str(); op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    auto run = SYS("shell32.dll", SHFileOperationW);
+    if (run) run(&op);
+}
+
+std::vector<wstr> deskWindowsFiles() {
+    std::vector<wstr> o;
+    auto folder = SYS("shell32.dll", SHGetFolderPathW);
+    if (!folder) return o;
+    for (int id : { CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY }) {
+        wchar_t d[MAX_PATH] = L"";
+        if (folder(0, id, 0, 0, d) != S_OK) continue;
+        WIN32_FIND_DATAW f;
+        HANDLE h = FindFirstFileW((wstr(d) + L"\\*").c_str(), &f);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do if (!(f.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) && wcscmp(f.cFileName, L".") && wcscmp(f.cFileName, L"..")) o.push_back(wstr(d) + L"\\" + f.cFileName);
+        while (FindNextFileW(h, &f));
+        FindClose(h);
+    }
+    // Shortcuts first, then by name.
+    std::sort(o.begin(), o.end(), [](const wstr& a, const wstr& b) { bool x = isLink(a), y = isLink(b); return x != y ? x : _wcsicmp(deskName(a).c_str(), deskName(b).c_str()) < 0; });
+    return o;
+}
+
+// ================================================================ opening, on its own thread because a slow drive or app can take seconds
+struct OpenJob { wstr file; const wchar_t* verb; };
+static DWORD WINAPI openThread(void* v) {
+    OpenJob* j = (OpenJob*)v;
+    SYS("ole32.dll", CoInitializeEx)(0, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    size_t s = j->file.rfind(L'\\');
+    wstr dir = s == wstr::npos || isLink(j->file) || !j->file.compare(0, 6, L"shell:") ? L"" : j->file.substr(0, s + 1);  // a shortcut has its own start folder
+    SHELLEXECUTEINFOW e = {};
+    e.cbSize = sizeof e; e.fMask = SEE_MASK_NOASYNC; e.lpVerb = j->verb; e.lpFile = j->file.c_str(); e.lpDirectory = dir.empty() ? 0 : dir.c_str(); e.nShow = SW_SHOWNORMAL;
+    auto run = SYS("shell32.dll", ShellExecuteExW);
+    if (run) run(&e);  // Windows itself shows the message when it fails
+    SYS("ole32.dll", CoUninitialize)();
+    delete j;
+    return 0;
+}
+void deskOpen(const wstr& file, const wchar_t* verb) {
+    OpenJob* j = new OpenJob{ file, verb };
+    HANDLE h = CreateThread(0, 0, openThread, j, 0, 0);
+    if (h) CloseHandle(h); else delete j;
+}
+
+// ================================================================ where something really is
+static bool there(const wstr& f) { return !f.empty() && GetFileAttributesW(f.c_str()) != INVALID_FILE_ATTRIBUTES; }
+wstr deskTarget(const wstr& file) {
+    wstr o;
+    if (!file.compare(0, 6, L"shell:")) {  // from the list of installed apps; apps from the Store have no place of their own
+        static const GUID item2 = { 0x7e9fb0d3, 0x919f, 0x4307, { 0xab, 0x2e, 0x9b, 0x18, 0x60, 0x31, 0x0c, 0x93 } };
+        static const PROPERTYKEY target = { { 0xB9B4B3FC, 0x2B51, 0x4A42, { 0xB5, 0xD8, 0x32, 0x41, 0x46, 0xAF, 0xCF, 0x25 } }, 2 };
+        IShellItem2* i = 0;
+        LPWSTR v = 0;
+        auto parse = SYS("shell32.dll", SHCreateItemFromParsingName);
+        if (parse && SUCCEEDED(parse(file.c_str(), 0, item2, (void**)&i)) && i) {
+            if (SUCCEEDED(i->GetString(target, &v)) && v) { o = v; SYS("ole32.dll", CoTaskMemFree)(v); }
+            i->Release();
+        }
+    } else if (file.size() > 4 && !_wcsicmp(file.c_str() + file.size() - 4, L".url")) return L"";
+    else if (isLink(file)) {
+        IShellLinkW* l = 0;
+        IPersistFile* f = 0;
+        if (FAILED(SYS("ole32.dll", CoCreateInstance)(CLSID_ShellLink, 0, CLSCTX_INPROC_SERVER, IID_IShellLinkW, (void**)&l)) || !l) return o;
+        if (SUCCEEDED(l->QueryInterface(IID_IPersistFile, (void**)&f)) && f) {
+            wchar_t b[1024] = L"";
+            if (SUCCEEDED(f->Load(file.c_str(), STGM_READ)) && l->GetPath(b, 1024, 0, 0) == S_OK) o = b;
+            f->Release();
+        }
+        l->Release();
+    } else o = file;
+    return there(o) ? o : L"";
+}
+static DWORD WINAPI revealThread(void* v) {
+    wstr* f = (wstr*)v;
+    SYS("ole32.dll", CoInitializeEx)(0, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    PIDLIST_ABSOLUTE id = 0;
+    auto parse = SYS("shell32.dll", SHParseDisplayName); auto open = SYS("shell32.dll", SHOpenFolderAndSelectItems);
+    if (parse && open && SUCCEEDED(parse(f->c_str(), 0, &id, 0, 0)) && id) {
+        AllowSetForegroundWindow(ASFW_ANY);  // the new window belongs to Explorer
+        open(id, 0, 0, 0);
+        SYS("ole32.dll", CoTaskMemFree)(id);
+    }
+    SYS("ole32.dll", CoUninitialize)();
+    delete f;
+    return 0;
+}
+void deskReveal(const wstr& path) {
+    wstr* f = new wstr(path);
+    HANDLE h = CreateThread(0, 0, revealThread, f, 0, 0);
+    if (h) CloseHandle(h); else delete f;
+}
+
+// ================================================================ icons, on a background thread that ends when the list is empty
+struct IconJob { HWND to; int id, size; wstr file; };
+static SRWLOCK g_lock = SRWLOCK_INIT;
+static std::vector<IconJob> g_jobs;
+static bool g_working;
+
+static bool loadIcon(const IconJob& j, Surf& out) {
+    static const GUID IID_Factory = { 0xbcc18b79, 0xba16, 0x442f, { 0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b } };  // IShellItemImageFactory
+    auto parse = SYS("shell32.dll", SHCreateItemFromParsingName);
+    IShellItemImageFactory* f = 0;
+    if (!parse || FAILED(parse(j.file.c_str(), 0, IID_Factory, (void**)&f)) || !f) return false;
+    HBITMAP b = 0;
+    SIZE z = { j.size, j.size };
+    HRESULT hr = f->GetImage(z, (SIIGBF)(SIIGBF_ICONONLY | 0x100 /*SIIGBF_SCALEUP: no small icon in a frame*/), &b);
+    f->Release();
+    if (FAILED(hr) || !b) return false;
+    BITMAP m = {};
+    GetObjectW(b, sizeof m, &m);
+    const int w = m.bmWidth, h = abs(m.bmHeight);
+    std::vector<uint32_t> px((size_t)w * h);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    HDC dc = GetDC(0);
+    int got = px.empty() ? 0 : GetDIBits(dc, b, 0, h, px.data(), &bi, DIB_RGB_COLORS);
+    ReleaseDC(0, dc);
+    DeleteObject(b);
+    if (!got) return false;
+    bool seen = false, straight = false;  // no alpha at all, or colours not yet multiplied with it
+    for (uint32_t c : px) { uint32_t a = c >> 24; seen |= a != 0; straight |= ((c >> 16) & 255) > a || ((c >> 8) & 255) > a || (c & 255) > a; }
+    for (uint32_t& c : px) {
+        if (!seen) c |= 0xFF000000;
+        else if (straight) { uint32_t a = c >> 24; c = (a << 24) | (((c >> 16) & 255) * a / 255) << 16 | (((c >> 8) & 255) * a / 255) << 8 | ((c & 255) * a / 255); }
+    }
+    out.alloc(0, 0, j.size, j.size);
+    if (!out.p) return false;
+    const int ox = (j.size - w) / 2, oy = (j.size - h) / 2;
+    for (int y = max(0, oy); y < min(j.size, oy + h); y++) for (int x = max(0, ox); x < min(j.size, ox + w); x++) out.p[(size_t)y * out.w + x] = px[(size_t)(y - oy) * w + x - ox];
+    return true;
+}
+
+static DWORD WINAPI iconThread(void*) {
+    SYS("ole32.dll", CoInitializeEx)(0, COINIT_APARTMENTTHREADED);
+    for (;;) {
+        AcquireSRWLockExclusive(&g_lock);
+        if (g_jobs.empty()) { g_working = false; ReleaseSRWLockExclusive(&g_lock); break; }
+        IconJob j = g_jobs.front();
+        g_jobs.erase(g_jobs.begin());
+        ReleaseSRWLockExclusive(&g_lock);
+        DeskIcon* r = new DeskIcon{ j.id, j.size, Surf() };
+        if (!loadIcon(j, r->img) || !PostMessageW(j.to, WM_APP_ICON, 0, (LPARAM)r)) { r->img.release(); delete r; }
+    }
+    SYS("ole32.dll", CoUninitialize)();
+    return 0;
+}
+
+void deskAskIcon(HWND to, int id, const wstr& file, int size) {
+    AcquireSRWLockExclusive(&g_lock);
+    g_jobs.push_back({ to, id, size, file });
+    if (!g_working) {
+        HANDLE h = CreateThread(0, 0, iconThread, 0, 0, 0);
+        g_working = h != 0;
+        if (h) CloseHandle(h);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+}

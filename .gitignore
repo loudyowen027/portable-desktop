@@ -1,5 +1,7 @@
 # Build output
 *.exe
+*.exe.old
+*.exe.new
 *.obj
 *.res
 *.pdb

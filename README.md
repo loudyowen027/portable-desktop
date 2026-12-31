@@ -1,6 +1,6 @@
 # Portable Desktop
 
-A small, clean full-screen clock for Windows with a timer, stopwatch, focus timer and alarm. It can also show your Windows notifications as cards and control the music that is playing. It is a native C++ app in a single exe of about 530 KB, with nothing to install.
+A small, clean full-screen clock for Windows with a timer, stopwatch, focus timer and alarm. It also holds shortcuts to your apps, files and folders, on more than one desktop. In full screen it can take the place of your Windows desktop, with a glass dock instead of the taskbar. It can show your Windows notifications as cards and control the music that is playing. It is a native C++ app in a single exe of about 1 MB, with nothing to install.
 
 Up to version 2 this app was called **Digital Clock**.
 
@@ -9,22 +9,36 @@ Up to version 2 this app was called **Digital Clock**.
 ## Features
 
 - **Large clock** with optional seconds, date, and 12-hour or 24-hour format
+- **Shortcuts**: drag apps, files or folders into the window, or pick them from your Windows desktop in settings. Double-click to open, drag to arrange. Removing one never touches the original
+- **Several desktops**: up to nine, each with its own shortcuts, name, background and clock color
 - **Timer**: pick a time with the buttons or type it (`130` is 1:30)
 - **Stopwatch** with laps
 - **Focus timer**: work and break rounds with a longer break after every fourth round; you choose the lengths
 - **Alarm**: once, every day, or on weekdays, with snooze
 - **Your style**: any installed font, any color, adjustable size, and nine positions
 - **Backgrounds**: dark, light, or your own image with dim and blur
-- **Notification cards** in any corner, with adjustable duration and count
-- **Media player** for whatever is playing (Spotify, a browser, most other players): cover, title, previous, play/pause, next and a time slider. It sits directly on the background, can be resized from 70 to 300 %, and can stay visible, hide by itself, or be turned off. It stays with the app that is playing, so a short video elsewhere does not replace your music. The same goes for a video in another tab of the same browser: the clock stays on the music while its tab still plays (in Firefox it sees which tab makes sound, in other browsers it goes by the window titles). The buttons are unavailable until the browser reports the music again
+- **Notification cards** in any corner, with adjustable duration and count. Click one to go to its app
+- **Media player** for whatever is playing (Spotify, a browser, most other players): cover, title, previous, play/pause, next and a time slider. It sits directly on the background, can be resized from 70 to 300 %, and can stay visible, hide by itself, or be turned off. It stays with the app that is playing, so a short video elsewhere does not replace your music. The same goes for a video in another tab of the same browser: the clock stays on the music while its tab still plays (in Firefox it sees which tab makes sound, in other browsers it goes by the window titles). For YouTube Music and YouTube in Firefox, previous, play/pause and next keep working meanwhile: they press the buttons in the page itself, without bringing the browser to the front. On other sites and in other browsers the buttons are unavailable until the browser reports the music again
 - **Audio visualizer** along the bottom of the window, as bars or a wave, with adjustable height
 - **Album art background**: the cover of the current song fills the whole window, with its own dim and blur
-- **Full screen**, with the top bar and mouse pointer hidden when idle
+- **Desktop mode**: in full screen the app takes the place of your Windows desktop. A glass dock at the bottom shows your pinned and open apps, together with your tray icons, and the Windows taskbar is hidden. The dock slides away when an app needs the space, so apps get the whole screen, and comes back when you move the mouse to the bottom edge. Or pin it: it then stays in view and apps end above it. It stays away while a game or video fills the screen. With more than one screen, only the screen of the app changes, unless you turn on others
+- **Start that you arrange yourself**: a home page with folders, a list of all apps, and categories. Drag apps to reorder them or onto each other to make a folder, and hide the ones you never use
+- **Window previews**: rest the mouse on an app in the dock to see its open windows, and click the one you want
+- **Several screens**: turn desktop mode on or off for each screen, on a small map in the settings or in the menu of the dock
+- **Its own glass panels**: Start with search, a control center (Wi-Fi, Bluetooth, volume, sound output, brightness, keep awake), and a calendar with your latest notifications
+- **Desktop menu**: right-click for refresh, sorting, icon size, new folder, paste as shortcut, tools, desktops and wallpaper
+- **Start with Windows** (optional), straight into desktop mode
+- **Updates**: look for a newer version on GitHub from the settings, and install it with a click
+- **Full screen**, with the top bar and mouse pointer hidden when idle. Turn off **Desktop Mode in Full Screen** in settings for a plain full-screen clock
 - **Keeps the screen awake** while it is running (optional)
 
 Timer, stopwatch, focus timer and alarm keep running while you look at the clock or another tool, and they are kept when you close and reopen the app. They can only ring **while the app is open** (minimized is fine) and the PC is not asleep. While one of them is running or set, the app keeps the PC from going to sleep by itself; the screen may still turn off.
 
 ## Screenshots
+
+**Desktop mode**, with the dock and the settings
+
+![Desktop mode](docs/desktop.png)
 
 **Timer**
 
@@ -45,6 +59,8 @@ The names and messages in these screenshots are made-up samples.
 1. Download `Portable.Desktop.exe` from this repository's **Releases** page.
 2. Put it in any folder and double-click it.
 
+From version 3.7.0 on, the app can update itself: open the settings and click **Check for Updates**. Older versions do not have this button, so download the new exe by hand once.
+
 Coming from Digital Clock 2? Your settings and wallpaper are taken over the first time you start Portable Desktop.
 
 The app requires 64-bit Windows 10 or 11. The exe is not code-signed, so Windows SmartScreen may show a warning the first time you open it.
@@ -54,12 +70,36 @@ The app requires 64-bit Windows 10 or 11. The exe is not code-signed, so Windows
 | Action | How |
 | --- | --- |
 | Enter or leave full screen | `F11`, or the first button in the top bar |
-| Leave full screen or close settings | `Esc` |
+| Leave full screen or close settings | `Esc` (in desktop mode it does not leave full screen) |
+| Open, switch to or minimize an app | Click it in the dock. With several windows open you see them all and pick one |
+| See the windows of an app | Rest the mouse on it in the dock. The cross on a picture closes that window |
+| Change the brightness | Mouse wheel over the control center button in the dock, or its slider |
+| Pin or unpin an app | Right-click it in the dock, or drag a shortcut from the desktop onto the dock |
+| Rearrange pinned apps | Drag them along the dock |
+| Show the dock while an app covers it | Move the mouse to the bottom edge of the screen |
+| Go back to the Windows desktop, or close the app | Last button in the dock, or `Alt`+`F4` on the desktop |
+| Use the tray icons | They work as usual in the dock: left-click, right-click, double-click. The icons you keep in view in Windows are in the dock itself, the others are behind `^` |
+| Change the dock (size, magnifying, pinning) | The gear, then **Dock and Screens**, or right-click an empty part of the dock |
+| Use another screen too | The same places: click the screen on the map, or choose **Use on Screen 2** |
+| Keep the dock in view | Right-click an empty part of it, then **Pin Dock** |
+| Find the file behind an app or shortcut | Right-click it in the dock, in Start or on the desktop, then **Open File Location**. Apps from the Microsoft Store do not have one |
+| Find and open any app | Start in the dock, then type. Right-click an app to keep it in the dock or add it to the desktop |
+| Arrange Start | Drag an app or folder along the home page, or an app onto another one to make a folder. Click the name of an open folder to rename it. Drag an app onto the arrow to take it out |
+| Hide an app from Start, or move it to another category | Right-click it in Start. Hidden apps are at the end of **Categories** |
 | Switch between light and dark | Sun or moon button |
-| Open settings | Gear button |
+| Open settings | Gear button. In desktop mode: the gear next to Start |
+| Update the app | **Check for Updates** at the end of the settings, then **Update** and **Restart to Update**. Your settings stay as they are |
 | Minimize, maximize or restore, close | Buttons at the top right |
-| Dismiss a notification card | Click it |
-| Switch between clock, timer, stopwatch, focus and alarm | Tabs in the top bar |
+| Go to the app of a notification | Click the card, or the line in the calendar |
+| Dismiss a notification card | Its cross, or right-click it |
+| Switch between clock, timer, stopwatch, focus and alarm | Clock button at the top right, or right-click the desktop, then **Tools**. `Esc` goes back to the clock |
+| Add shortcuts | Drag them into the window, or right-click the background, or **Shortcuts and Desktops** in settings |
+| Open a shortcut | Double-click, or `Enter` when selected |
+| Move a shortcut | Drag it to another place, or onto the tab of another desktop |
+| Rename or remove a shortcut | Right-click it, or `F2` and `Del` when selected |
+| Switch desktops | Tabs at the bottom, the mouse wheel over those tabs, `Ctrl` with the mouse wheel anywhere, or `Ctrl`+`1` to `9` |
+| New desktop | `+` next to the tabs |
+| Rename or delete a desktop | Right-click its tab |
 | Start or pause the open tool | `Space` or `Enter` |
 | Stop the ringing | `Space`, `Enter` or `Esc`, or the button |
 | Type a time for the timer or alarm | Number keys and `Backspace` |
@@ -72,11 +112,18 @@ If the top bar is hidden, move the mouse to bring it back.
 
 ## Privacy
 
-- The app has no networking code. It does not send anything anywhere.
+- The app goes online for one thing only: when you click **Check for Updates**, it asks GitHub for the latest release, and when you click **Update**, it downloads that release. GitHub sees your IP address, as with any download; the app sends nothing about you or your PC. It never checks by itself. A download is only used when its SHA-256 checksum matches the one GitHub gives.
 - To show notification cards, it reads the Windows notification database and notification popups on your own PC. Turn off **Show Windows Notifications** in settings to stop this.
-- To show the media player, it asks Windows what is playing. Turn off **Show Player** and the visualizer, and use a background other than **Album Art**, to stop this.
+- To show the media player, it asks Windows what is playing. Turn off **Show Player** and the visualizer, and use a background other than **Album Art**, to stop this. In desktop mode it always asks, for the player in the control center.
 - The visualizer listens to the sound this PC plays (not the microphone) while a song or video is playing. Nothing is recorded or stored. Set **Audio Visualizer** to **Off** to stop this.
-- Settings and a copy of your chosen wallpaper are stored in `%APPDATA%\PortableDesktop`. The older `%APPDATA%\DigitalClock` folder is only read once, to take over your settings, and is left as it is.
+- Settings, your desktops, copies of the shortcut files you add and a copy of each wallpaper are stored in `%APPDATA%\PortableDesktop`. Other files and folders are not copied: the app only remembers where they are. The older `%APPDATA%\DigitalClock` folder is only read once, to take over your settings, and is left as it is.
+- Desktop mode looks at which windows are open, their titles and icons, to show them in the dock. Nothing of that is stored except the apps you pin.
+- Start reads the list of installed apps, and the control center reads and changes Wi-Fi, Bluetooth, volume and brightness through Windows. Windows only shows the Wi-Fi networks around you to apps that may use your location, and a network you have never used opens in Windows Settings.
+- **New Folder** makes a real folder on your Windows desktop. Removing its shortcut here does not delete the folder.
+- The `Windows` key still opens the Windows Start menu.
+- **Start with Windows** adds one entry for this app to your own startup list in the registry. Turning it off removes it.
+- To show the tray icons, desktop mode receives what apps tell the Windows tray and passes it on to Windows. Nothing of that is stored. Apps that do not put their icon back when Windows asks for it are missing until you restart them.
+- Desktop mode hides the Windows taskbar and puts it back when you leave or close the app. A second small process of the app waits in the background to put it back if the app is ended by force.
 - If the app crashes, it writes a technical `crash.txt` next to the exe.
 
 ## Build from source
@@ -92,8 +139,14 @@ This creates `Portable Desktop.exe` in the main folder.
 | File | Purpose |
 | --- | --- |
 | `source/main.cpp` | Window, settings, clock, and notification cards |
+| `source/desk.cpp` | Shortcuts and desktops: storage, icons, and opening |
+| `source/dock.cpp` | Desktop mode: the dock, open apps, and the Windows taskbar |
+| `source/glass.cpp` | The glass look and the menus |
+| `source/panel.cpp` | Start, the control center, the calendar and the tray panel |
+| `source/tray.cpp` | Receives the tray icons of other apps |
 | `source/tools.cpp` | Timer, stopwatch, focus timer, and alarm |
 | `source/draw.cpp` | Software renderer for shapes, text, blur, and images |
 | `source/notify.cpp` | Reads Windows notifications on a background thread |
 | `source/media.cpp` | Shows and controls the current song on a background thread |
+| `source/update.cpp` | Finds, checks and installs a newer release from GitHub |
 | `source/audio.cpp` | Turns the sound being played into visualizer levels |

@@ -1,0 +1,28 @@
+// Desktop mode: the dock with pinned and running apps, and the Windows taskbar that stays away meanwhile.
+#pragma once
+#include "draw.h"
+
+enum { DK_LEAVE = 1, DK_CLOSE, DK_SETTINGS, DK_TOP, DK_LOW, DK_PIN, DK_MAGNIFY, DK_SIZE, DK_SCREENS };  // WM_APP_DOCK, wParam: what the user chose in the dock; DK_TOP, DK_LOW = the desktop has to go in front, or back behind the apps; DK_PIN = the dock stays, or no longer; DK_SIZE, DK_SCREENS: lParam = the new value
+
+void dockInit(const wstr& dir);                // where the pins are kept; also repairs the taskbar after a crash
+void dockEnter(HWND desktop, HMONITOR on);
+void dockLeave();                              // the taskbar comes back
+void dockEmergency();                          // only the taskbar, as quickly as possible: the app is crashing
+bool dockOn();
+void dockLook(int iconSize, bool magnify, bool hide, uint32_t screens);  // 96-dpi units; hide = it slides away while an app needs its place; screens = those that belong to the desktop besides its own
+uint32_t screenBit(HMONITOR m);                // which bit of screens
+float dockRoom();                              // height that is kept free at the bottom, 96-dpi units; 0 while off
+void dockBack();                               // the settings were closed: the app that was in front comes back
+void dockMoved();                              // the screens changed
+void dockRepaint();                            // the background changed
+bool dockPin(const wstr& file);                // false = it was there already
+bool dockShowApp(const wstr& id, const wstr& name);  // to the open window of an app, or starts it; id = as in its notifications, may be empty
+void dockAsk();                                // Alt+F4 on the desktop: leave or close?
+void dockRaise();                              // brings the desktop in front of the apps
+HWND dockRaised();                             // the dock, while the desktop is in front (Win+D, settings); 0 otherwise
+int dockGuard(DWORD pid, const wstr& dir);     // a second, tiny process: gives the taskbar back when the app dies
+
+bool startupOn();                              // start with Windows
+void startupSet(bool on);
+
+void dockBehind(Surf& s);                      // main.cpp: draws the plain background of the desktop, in its client pixels

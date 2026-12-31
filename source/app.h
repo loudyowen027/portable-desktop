@@ -15,7 +15,11 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION "3.0.0"          // shown in Settings; keep app.rc and app.manifest the same
+#define APP_VERSION "3.7.0"          // shown in Settings; keep app.rc and app.manifest the same
+
+#ifndef APP_ID
+#define APP_ID L"PortableDesktop"    // build with another one to run a test copy next to the real app
+#endif
 
 #define WM_APP_TOAST (WM_APP + 1)   // lParam = Toast*  (receiver deletes)
 #define WM_APP_STATUS (WM_APP + 2)  // status text changed; wParam = 1 when "last notification" found nothing
@@ -23,11 +27,15 @@
 #define WM_APP_MEDIA (WM_APP + 4)   // lParam = Media*  (receiver deletes)
 
 #define WM_APP_TRAY (WM_APP + 5)    // the tray icon or its notification was clicked
+#define WM_APP_ICON (WM_APP + 6)    // lParam = DeskIcon*  (receiver deletes)
+#define WM_APP_EDITDONE (WM_APP + 7)  // the box for a new name closes; wParam = keep the text
+#define WM_APP_DOCK (WM_APP + 8)    // wParam = DK_..., from the dock
+#define WM_APP_UPDATE (WM_APP + 9)  // for updateDone()
 
 typedef std::wstring wstr;
 
 struct Toast {
-    wstr app, title, body, image;
+    wstr app, title, body, image, id;    // id = the app as Windows knows it (AppUserModelID), empty when unknown
     uint32_t accent;
     FILETIME time;
 };
@@ -47,6 +55,8 @@ FARPROC sysProc(const wchar_t* dll, const char* fn);
 
 wstr utf16(const char* s, int n = -1);
 std::string utf8(const wstr& s);
+std::string readFile(const wstr& path);  // up to 1 MB; empty when it cannot be read
+bool writeFile(const wstr& path, const std::string& data);
 
 // notify.cpp
 void notifyStart(HWND target);
@@ -60,6 +70,15 @@ void mediaStart(HWND target);
 void mediaStop();
 void mediaCommand(int c);            // MC_...
 void mediaSeek(int64_t ms);
+
+// update.cpp
+void updateClick(HWND tell, bool desktop);  // check, download what was found, or start it
+bool updateDone(LPARAM l);           // for WM_APP_UPDATE; true when the new version waits for this one to close
+bool updateWaiting();                // there is a newer version
+wstr updateLabel();
+wstr updateText();                   // empty when there is nothing to say
+void updateAfter(DWORD pid);
+void updateClean();
 
 // audio.cpp
 enum { BANDS = 40 };

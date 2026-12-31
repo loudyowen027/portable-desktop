@@ -294,7 +294,7 @@ static bool noArtist(const Media& m) {
 
 // The tabs themselves tell which one still plays. Firefox marks a sounding tab with a button, which screen readers can see,
 // so it is read the same way. Of other browsers only the window titles are known.
-struct Tab { wstr id, title; int sound; };  // sound: 1 yes, 0 no, -1 unknown
+struct Tab { wstr id, title; int sound; HWND win; };  // sound: 1 yes, 0 no, -1 unknown; win = its window, if its page can be reached
 struct Tabs { std::vector<Tab> all; bool blind = false; };  // blind: a window did not show its tabs, such as in full screen
 
 static wstr takeText(BSTR b) {
@@ -317,9 +317,46 @@ static IUIAutomationElement* findOne(IUIAutomationElement* in, TreeScope scope, 
     return in && c && SUCCEEDED(in->FindFirst(scope, c, &e)) ? e : 0;
 }
 
+static bool tabShows(const Tab& t, const wstr& song);
+
+// Windows gives no controls for a tab the browser does not report. The page has its own buttons though, and those can be
+// pressed the way a screen reader does it, without touching the mouse, the keyboard or the window in front.
+struct Page {
+    IUIAutomationElement *btn[MC_COUNT] = {}, *bar = 0;  // bar = the page's time slider, in seconds
+    bool can[MC_COUNT] = {};
+    int64_t pos = -1, length = 0;  // in ms, -1 = unknown
+    bool fresh = false;            // the time just changed: a tab in the background tells it late, an old time says nothing
+    void clear() { for (auto& b : btn) drop(b); drop(bar); for (auto& c : can) c = false; pos = -1; length = 0; fresh = false; }
+    // Reads what can be pressed right now and the time. False when the page has gone.
+    bool refresh() {
+        if (!btn[MC_TOGGLE]) return false;
+        for (int c = 0; c < MC_COUNT; c++) {
+            BOOL on = FALSE;
+            if (btn[c] && FAILED(btn[c]->get_CurrentIsEnabled(&on))) { clear(); return false; }
+            can[c] = on != FALSE;
+        }
+        IUIAutomationRangeValuePattern* r = 0;
+        double at = 0, end = 0;
+        int64_t was = pos, wasLength = length;
+        pos = -1; length = 0;
+        if (bar && SUCCEEDED(bar->GetCurrentPatternAs(UIA_RangeValuePatternId, __uuidof(IUIAutomationRangeValuePattern), (void**)&r)) && r &&
+            SUCCEEDED(r->get_CurrentValue(&at)) && SUCCEEDED(r->get_CurrentMaximum(&end)) && end >= 1 && end < 360000 && at >= 0 && at <= end) { pos = (int64_t)(at * 1000); length = (int64_t)(end * 1000); }
+        drop(r);
+        fresh = was >= 0 && pos >= 0 && (pos != was || length != wasLength);
+        return true;
+    }
+    bool press(int c) {
+        IUIAutomationInvokePattern* p = 0;
+        bool ok = btn[c] && SUCCEEDED(btn[c]->GetCurrentPatternAs(UIA_InvokePatternId, __uuidof(IUIAutomationInvokePattern), (void**)&p)) && p && SUCCEEDED(p->Invoke());
+        drop(p);
+        return ok;
+    }
+};
+
 struct TabReader {
     IUIAutomation* ui = 0;
     IUIAutomationCondition *isStrip = 0, *isBar = 0, *isTab = 0, *isTabSound = 0, *isAppSound = 0;
+    IUIAutomationCondition *isDoc = 0, *isButton = 0, *isLeft = 0, *isTime = 0, *isYtTime = 0;
     bool tried = false;
     void open() {
         if (tried) return;
@@ -328,14 +365,70 @@ struct TabReader {
         IUIAutomation2* two = 0;
         if (!create || FAILED(create(__uuidof(CUIAutomation8), 0, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation2), (void**)&two)) || !two) return;
         two->put_ConnectionTimeout(1000); two->put_TransactionTimeout(1000);  // a browser that hangs must not hold us up
+        two->put_AutoSetFocus(FALSE);  // pressing a button in a page must not bring the browser to the front
         ui = two;
         isStrip = where(ui, UIA_AutomationIdPropertyId, L"TabsToolbar");
         isBar = where(ui, UIA_AutomationIdPropertyId, L"nav-bar");
         isTab = where(ui, UIA_ControlTypePropertyId, 0, UIA_TabItemControlTypeId);
         isTabSound = where(ui, UIA_AutomationIdPropertyId, L"main-button");  // the only button in a tab with this id
         isAppSound = where(ui, UIA_AutomationIdPropertyId, L"taskbar-tabs-audio");
+        // The names the pages use inside, the same in every language.
+        isDoc = where(ui, UIA_ControlTypePropertyId, 0, UIA_DocumentControlTypeId);
+        isButton = where(ui, UIA_ControlTypePropertyId, 0, UIA_ButtonControlTypeId);
+        isLeft = where(ui, UIA_AutomationIdPropertyId, L"left-controls");  // YouTube Music
+        isTime = where(ui, UIA_AutomationIdPropertyId, L"progress-bar");
+        isYtTime = where(ui, UIA_ClassNamePropertyId, L"ytp-progress-bar");  // YouTube
     }
-    void close() { drop(isStrip); drop(isBar); drop(isTab); drop(isTabSound); drop(isAppSound); drop(ui); }
+    void close() { drop(isStrip); drop(isBar); drop(isTab); drop(isTabSound); drop(isAppSound); drop(isDoc); drop(isButton); drop(isLeft); drop(isTime); drop(isYtTime); drop(ui); }
+
+    // Finds the player buttons in the page of a tab. Only YouTube Music and YouTube are known.
+    bool page(const Tab& t, Page& out) {
+        out.clear();
+        IUIAutomationElement *win = 0, *doc = 0, *left = 0;
+        IUIAutomationElementArray* list = 0;
+        int n = 0;
+        size_t best = 0;
+        bool twice = false;
+        if (!ui || !t.win || FAILED(ui->ElementFromHandle(t.win, &win))) return false;
+        if (win && SUCCEEDED(win->FindAll(TreeScope_Descendants, isDoc, &list)) && list) list->get_Length(&n);
+        for (int i = 0; i < n; i++) {
+            IUIAutomationElement* d = 0;
+            BSTR b = 0;
+            if (FAILED(list->GetElement(i, &d)) || !d) continue;
+            d->get_CurrentName(&b);
+            wstr name = takeText(b);
+            if (name.size() >= best && tabShows(t, name)) {
+                twice = name.size() == best;
+                best = name.size();
+                drop(doc);
+                doc = d;
+            } else drop(d);
+        }
+        drop(list);
+        if (twice) drop(doc);  // two pages with the same name: do not press a button in the wrong one
+        if (doc && (left = findOne(doc, TreeScope_Descendants, isLeft)) != 0) {
+            n = 0;  // previous, play or pause, next
+            if (SUCCEEDED(left->FindAll(TreeScope_Descendants, isButton, &list)) && list) list->get_Length(&n);
+            if (n == 3) for (int c = 0; c < MC_COUNT; c++) list->GetElement(c, &out.btn[c]);
+            out.bar = findOne(doc, TreeScope_Descendants, isTime);
+        } else if (doc) {
+            static const wchar_t* const NAME[MC_COUNT] = { L"ytp-prev-button", L"ytp-play-button", L"ytp-next-button" };
+            n = 0;
+            if (SUCCEEDED(doc->FindAll(TreeScope_Descendants, isButton, &list)) && list) list->get_Length(&n);
+            for (int i = 0; i < n; i++) {
+                IUIAutomationElement* e = 0;
+                BSTR b = 0;
+                if (FAILED(list->GetElement(i, &e)) || !e) continue;
+                e->get_CurrentClassName(&b);
+                wstr cls = takeText(b);
+                for (int c = 0; c < MC_COUNT; c++) if (e && !out.btn[c] && cls.find(NAME[c]) != wstr::npos) { out.btn[c] = e; e = 0; }
+                drop(e);
+            }
+            out.bar = findOne(doc, TreeScope_Descendants, isYtTime);
+        }
+        drop(list); drop(left); drop(doc); drop(win);
+        return out.refresh();
+    }
 
     void firefox(HWND h, const wstr& title, Tabs& out) {
         IUIAutomationElement *win = 0, *strip = 0, *bar = 0;
@@ -349,7 +442,7 @@ struct TabReader {
             BSTR name = 0; SAFEARRAY* run = 0; int* part = 0;
             if (FAILED(list->GetElement(i, &t)) || !t) continue;
             t->get_CurrentName(&name);
-            Tab tab = { L"", takeText(name), 0 };
+            Tab tab = { L"", takeText(name), 0, h };
             if (SUCCEEDED(t->GetRuntimeId(&run)) && run) {
                 if (SUCCEEDED(SYS("oleaut32.dll", SafeArrayAccessData)(run, (void**)&part))) {
                     for (ULONG k = 0; k < run->rgsabound[0].cElements; k++) tab.id += std::to_wstring(part[k]) + L".";
@@ -367,7 +460,7 @@ struct TabReader {
             if (!strip) bar = findOne(win, TreeScope_Children, isBar);
             if (bar) {
                 IUIAutomationElement* snd = findOne(bar, TreeScope_Descendants, isAppSound);
-                out.all.push_back({ std::to_wstring((size_t)h), title, snd != 0 });
+                out.all.push_back({ std::to_wstring((size_t)h), title, snd != 0, h });
                 drop(snd);
             } else out.blind = true;
         }
@@ -385,7 +478,7 @@ struct TabReader {
             if (!ff && lstrcmpW(cls, L"Chrome_WidgetWin_1")) continue;
             GetWindowTextW(h, name, 512);
             if (!name[0]) continue;
-            if (ff) firefox(h, name, out); else out.all.push_back({ std::to_wstring((size_t)h), name, -1 });
+            if (ff) firefox(h, name, out); else out.all.push_back({ std::to_wstring((size_t)h), name, -1, 0 });
         }
     }
 };
@@ -481,6 +574,10 @@ static DWORD WINAPI worker(void*) {
     wstr other;           // what the browser reports meanwhile
     int homeSound = -1;
     ULONGLONG keptFrom = 0, quiet = 0, moved = 0, looked = 0;  // since when: kept, its tab is silent, its tab names another song; last look
+    Page page;            // the player buttons in its page, for while the browser reports another tab
+    ULONGLONG sought = 0, asked = 0;  // last search for those buttons, last press of play or pause
+    wstr warm;            // the song whose page was looked at beforehand
+    bool held = false, otherOn = false;  // paused with our own button: stay until something else starts; the reported tab plays
     ULONGLONG doubt = 0;  // since when it has no artist, yet offers other songs
     ULONGLONG odd = 0, heard = 0, ended = 0, busy = 0;  // since when: its details do not fit, last sound, it is over, it is over and the other tab plays
     auto follow = [&](const Found* f) {
@@ -548,7 +645,18 @@ static DWORD WINAPI worker(void*) {
             if (mgr && FAILED(mgr->add_CurrentSessionChanged(onCurrent, &tCurrent))) tCurrent = 0;
             if (mgr && FAILED(mgr->add_SessionsChanged(onSessions, &tSessions))) tSessions = 0;
         }
-        for (int c = 0; c < MC_COUNT; c++) for (LONG n = InterlockedExchange(&g_cmd[c], 0); n > 0 && cur && !kept; n--) {  // kept: a button would reach the other tab
+        for (int c = 0; c < MC_COUNT; c++) for (LONG n = InterlockedExchange(&g_cmd[c], 0); n > 0 && cur; n--) {
+            if (kept) {  // Windows would pass the button on to the other tab
+                looked = 0;
+                if (!page.press(c)) { page.clear(); sought = 0; continue; }
+                idle = 0;
+                if (c != MC_TOGGLE) { keptFrom = GetTickCount64(); asked = 0; continue; }  // look often: the song changes
+                asked = holdFrom = GetTickCount64();
+                steady.pos = steady.now(); steady.at = asked;
+                steady.playing = !steady.playing;
+                hold = held = !steady.playing;
+                continue;
+            }
             if (c == MC_TOGGLE) { hold = last.playing; holdFrom = GetTickCount64(); }
             run(cur, c);
             idle = 0;  // give the song time to react before looking elsewhere
@@ -577,6 +685,7 @@ static DWORD WINAPI worker(void*) {
                     // The new tab's length and buttons can arrive before its title, so a change must last before it counts.
                     bool fits = llabs(m.length - steady.length) < 15000 && m.canNext == steady.canNext && m.canPrev == steady.canPrev;
                     if (!fits && !odd) odd = now;
+                    if (kept) steady.playing = m.playing;
                     if (fits || now - odd >= 1500) { steady = m; odd = 0; }
                     else if (again > 400) again = 400;
                     kept = false;
@@ -588,7 +697,9 @@ static DWORD WINAPI worker(void*) {
                     else if (!doubt) doubt = now;
                     if (doubt && again > 400) again = 400;
                     bool real = !unnamed || (doubt && now - doubt >= 1500), start = !kept && steady.playing, take = false;
-                    if (start) { heard = keptFrom = now; ended = busy = quiet = moved = looked = 0; home.clear(); homeSound = -1; }
+                    if (start) { heard = keptFrom = now; ended = busy = quiet = moved = looked = 0; home.clear(); homeSound = -1; held = otherOn = false; asked = sought = 0; page.clear(); }
+                    if (held && (m.title != other || (m.playing && !otherOn))) held = false;
+                    otherOn = m.playing;
                     if (kept && m.title != other) { keptFrom = now; looked = 0; }  // look at once
                     other = m.title;
                     if ((start || kept) && now - looked >= (now - keptFrom < 2500 ? 250u : 900u)) {
@@ -601,9 +712,11 @@ static DWORD WINAPI worker(void*) {
                         if (mine) {
                             homeSound = mine->sound;
                             if (homeSound) quiet = 0; else if (!quiet) quiet = now;
+                            if (homeSound > 0 && now - asked > 5000) held = false;
+                            if (!page.refresh() && now - sought >= 2000) { sought = now; reader.page(*mine, page); }
                             // The same tab went on to the reported song, music started during a video, or the song was paused in its tab.
                             if (tabShows(*mine, m.title) || (theirs && theirs != mine && isMusicSite(theirs) && !isMusicSite(mine))) take = true;
-                            else if (quiet && now - quiet >= 4000 && m.playing) take = true;
+                            else if (quiet && now - quiet >= 4000 && m.playing && !held) take = true;
                             else if (homeSound > 0 && !tabShows(*mine, steady.title) && !songIn(mine->title).empty()) {
                                 // The next song in a tab that is not reported: only its name is known.
                                 if (!moved) moved = now;
@@ -624,20 +737,34 @@ static DWORD WINAPI worker(void*) {
                     } else kept = true;
                 }
             }
+            // Firefox lists the buttons of a page only after it was asked once, and takes its time for a tab in the background.
+            // Ask while the song is still the one reported, so they are there when another tab takes over.
+            if (!kept && m.playing && !m.title.empty() && m.title == steady.title && m.title != warm) {
+                warm = m.title;
+                Tabs tabs;
+                reader.read(tabs);
+                if (const Tab* t = tabOf(tabs, m.title)) reader.page(*t, page);
+            }
             if (kept) {
                 bool on = homeSound >= 0 ? !quiet : true;
                 if (homeSound < 0) { if (soundNow()) heard = now; on = now - heard < 3000; }  // silence: paused in its own tab
+                if (asked && now - asked < 5000) on = steady.playing;  // the browser takes a few seconds to notice
                 if (on != steady.playing) { steady.pos = steady.now(); steady.at = GetTickCount64(); steady.playing = on; }
                 if (homeSound > 0 && steady.length && steady.now() >= steady.length) {  // played again: the time is unknown
                     if (!ended) ended = now; else if (now - ended > 4000) steady.length = steady.pos = 0;
                 } else if (homeSound >= 0) ended = 0;
+                if (page.fresh && looked == now) {  // the page knows the time, also of a song Windows was never told about
+                    steady.length = page.length;
+                    if (llabs(page.pos - steady.now()) > 2000) { steady.pos = page.pos; steady.at = GetTickCount64(); }
+                }
                 m = steady;
                 m.pos = steady.now(); m.at = GetTickCount64();
-                m.canToggle = m.canPrev = m.canNext = m.canSeek = false;
+                m.canToggle = page.can[MC_TOGGLE]; m.canPrev = page.can[MC_PREV]; m.canNext = page.can[MC_NEXT]; m.canSeek = false;
                 DWORD look = homeSound < 0 || now - keptFrom < 2500 ? 300 : 1000;
                 if (again > look) again = look;
             }
         } else if (gone && now - gone >= 1500) { kept = false; steady = Media(); }
+        if (!kept) page.clear();
         if (g_stop) break;
         // Browsers drop the session, the title or the cover for a moment between two songs. Hold the old picture instead of flickering.
         if (!ok || m.title.empty()) {
@@ -665,6 +792,7 @@ static DWORD WINAPI worker(void*) {
         if (WaitForSingleObject(g_wake, wait) == WAIT_TIMEOUT && wait == 30000) InterlockedExchange(&g_switched, 1);
     }
     leave();
+    page.clear();
     reader.close();
     if (mgr && tCurrent) mgr->remove_CurrentSessionChanged(tCurrent);
     if (mgr && tSessions) mgr->remove_SessionsChanged(tSessions);

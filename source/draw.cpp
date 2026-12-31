@@ -331,6 +331,10 @@ void text(Surf& s, const wstr& str, float x, float y, float w, Col c, const Text
     float h = 0;
     if (IDWriteTextLayout* l = layout(str, w, o, h)) {
         Renderer r;
+        if (s.shade > 0 && c.rgb == 0xFFFFFF) {
+            r.s = &s; r.c = { 0, c.a * s.shade }; r.limit = y * S + h + 1;
+            l->Draw(0, &r, roundf(x * S), y * S + 1);
+        }
         r.s = &s; r.c = c; r.limit = y * S + h;
         l->Draw(0, &r, roundf(x * S), y * S);
         l->Release();

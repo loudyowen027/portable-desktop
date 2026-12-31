@@ -11,6 +11,7 @@ struct Surf {
     int x = 0, y = 0, w = 0, h = 0;      // position and size in device pixels
     int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;  // clip, device pixels, same space as x/y
     uint32_t* p = 0;                      // premultiplied BGRA
+    float shade = 0;                      // white text gets a dark copy this strong under it, for text on glass
     void alloc(int X, int Y, int W, int H);
     void release();
     void clip(float X, float Y, float W, float H);

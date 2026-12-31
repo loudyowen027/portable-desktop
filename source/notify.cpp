@@ -185,6 +185,7 @@ static wstr shellName(const wstr& aumid) {
 static void appInfo(const wstr& idRaw, bool isAumid, Toast& t) {
     wstr id = trim(idRaw), l = lower(id);
     t.accent = 0x3B82F6;
+    if (isAumid) t.id = id;
     if (id.empty()) { t.app = L"Windows"; t.accent = 0x64748B; return; }
     for (auto& h : HINTS) if (has(l, h.match)) { t.app = h.name; t.accent = h.accent; return; }
     if (word(l, L"line")) { t.app = L"LINE"; t.accent = 0x06C755; return; }
