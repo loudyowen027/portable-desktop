@@ -81,6 +81,44 @@ static bool inView(const Icon& i) {            // Settings > Personalization > T
     return yes;
 }
 
+// Where the user put an icon here. It counts before what Windows says, whose own setting stays as it is.
+struct Own { std::string key; bool front; };
+static std::vector<Own> g_own;                 // under g_lock, as the icons
+static wstr g_file;
+static std::string keyOf(const Icon& i) {      // without the folder: some programs move with every update
+    wchar_t id[64] = L"";
+    if (i.byGuid) { if (auto str = SYS("ole32.dll", StringFromGUID2)) str(i.guid, id, 64); } else wsprintfW(id, L"%u", i.uid);
+    wstr exe = i.exe.substr(i.exe.find_last_of(L'\\') + 1);
+    CharLowerW(&exe[0]);
+    return utf8(exe + L"|" + id);
+}
+static bool stands(const Icon& i, bool windows) { const std::string k = keyOf(i); for (auto& o : g_own) if (o.key == k) return o.front; return windows; }
+void trayInit(const wstr& dir) {
+    g_file = dir + L"\\tray.ini";
+    const std::string t = readFile(g_file);
+    for (size_t a = 0, b; a < t.size(); a = b + 1) {
+        b = min(t.find('\n', a), t.size());
+        std::string l = t.substr(a, b - a);
+        while (!l.empty() && l.back() == '\r') l.pop_back();
+        if (!l.compare(0, 5, "dock=")) g_own.push_back({ l.substr(5), true }); else if (!l.compare(0, 7, "hidden=")) g_own.push_back({ l.substr(7), false });
+    }
+}
+void trayMove(int id, bool front) {
+    std::string out;
+    {
+        Locked l;
+        for (auto& i : g_icons) if (i.id == id) {
+            const std::string k = keyOf(i);
+            g_own.erase(std::remove_if(g_own.begin(), g_own.end(), [&](const Own& o) { return o.key == k; }), g_own.end());
+            g_own.push_back({ k, front });
+            i.front = front;
+        }
+        for (auto& o : g_own) out += (o.front ? "dock=" : "hidden=") + o.key + "\r\n";
+    }
+    writeFile(g_file, out);
+    tell();
+}
+
 static int find(HWND w, UINT uid, const GUID& g, bool byGuid) {
     for (int i = 0; i < (int)g_icons.size(); i++) if (byGuid && g_icons[i].byGuid ? !memcmp(&g_icons[i].guid, &g, sizeof g) : g_icons[i].wnd == w && g_icons[i].uid == uid) return i;
     return -1;
@@ -116,6 +154,7 @@ static bool take(DWORD msg, const Nid& n) {    // true = we know this icon now
     if (i < 0) {
         if (known) return false;
         fresh.id = g_nextId++;
+        fresh.front = stands(fresh, fresh.front);
         g_icons.push_back(fresh);
         i = (int)g_icons.size() - 1;
     }
@@ -139,11 +178,12 @@ static void sweep() {                          // programs that ended without a 
     { Locked l; now = g_icons; }
     bool changed = false;
     for (auto& i : now) {
-        const bool gone = !IsWindow(i.wnd), front = look && !gone ? inView(i) : i.front;
-        if (!gone && front == i.front) continue;
+        const bool gone = !IsWindow(i.wnd);
+        bool front = look && !gone ? inView(i) : i.front;
         Locked l;
+        front = stands(i, front);
         for (size_t k = 0; k < g_icons.size(); k++) if (g_icons[k].id == i.id) {
-            if (gone) { if (g_icons[k].pic) DestroyIcon(g_icons[k].pic); g_icons.erase(g_icons.begin() + k); } else g_icons[k].front = front;
+            if (gone) { if (g_icons[k].pic) DestroyIcon(g_icons[k].pic); g_icons.erase(g_icons.begin() + k); } else if (g_icons[k].front == front) break; else g_icons[k].front = front;
             changed = true;
             break;
         }

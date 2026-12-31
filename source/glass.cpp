@@ -51,9 +51,9 @@ void glassSheet(Surf& s, const Surf& back, float X, float Y, float WW, float HH,
     const float x0 = X * S - s.x, y0 = Y * S - s.y, x1 = x0 + WW * S, y1 = y0 + HH * S, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2, cx = x0 + hw, cy = y0 + hh, r = min(R * S, min(hw, hh));
     const float lens = min(26 * S, min(hw, hh) * .85f), bend = min(46 * S, min(hw, hh) * 1.7f), full = y1 - y0;
     const float mean = back.p ? glassLuma(back, X, Y, WW, HH) : 60;
-    const float want = darkInk ? 192.f + 14 * body : 122.f - 20 * body, veilTo = darkInk ? 252.f : 24.f;
-    const float veil = max(.03f + .05f * body, min(.62f, darkInk ? (want - mean) / max(1.f, veilTo - mean) : (mean - want) / max(1.f, mean - veilTo)));
-    const float knee = darkInk ? 186.f : 104.f - 8 * body, soft = .20f - .06f * body, flat = .22f * body, milk = darkInk ? .06f : .075f;
+    const float want = darkInk ? 192.f + 14 * body : 112.f - 14 * body, veilTo = darkInk ? 252.f : 24.f;
+    const float veil = max(.03f + .05f * body, min(darkInk ? .62f : .46f + .14f * body, darkInk ? (want - mean) / max(1.f, veilTo - mean) : (mean - want) / max(1.f, mean - veilTo)));
+    const float knee = darkInk ? 186.f : 104.f - 8 * body, soft = (darkInk ? .20f : .24f) - .06f * body, sheen = darkInk ? .05f : .09f, cool = darkInk ? 0.f : 7.f, flat = .22f * body, milk = darkInk ? .06f : .075f;
     const int bx = s.x - back.x, by = s.y - back.y;
     auto pick = [&](float x, float y, int shift) {
         x = max(0.f, min(back.w - 1.001f, x - .5f + bx)); y = max(0.f, min(back.h - 1.001f, y - .5f + by));
@@ -83,14 +83,14 @@ void glassSheet(Surf& s, const Surf& back, float X, float Y, float WW, float HH,
         float to = lum + (mean - lum) * flat;
         if (!darkInk && to > knee) to = knee + (to - knee) * soft;
         if (darkInk && to < knee) to = knee + (to - knee) * soft;
-        const float top = max(0.f, 1 - (py - y0) / max(1.f, min(full, 60 * S))), w = min(1.f, milk + .05f * top * top + rim), a = cover * min(1.f, .97f + .03f * body);
+        const float top = max(0.f, 1 - (py - y0) / max(1.f, min(full, 60 * S))), w = min(1.f, milk + sheen * top * top + rim), a = cover * min(1.f, .97f + .03f * body);
         grain ^= grain << 13; grain ^= grain >> 17; grain ^= grain << 5;
         const float noise = ((grain & 255) / 255.f - .5f) * 2.6f;
         const uint32_t oa = (uint32_t)(a * 255 + .5f);
         uint32_t o = oa << 24;
         for (int i = 0; i < 3; i++) {
             float q = max(0.f, min(255.f, (to + (v[i] - lum) * 1.5f) * calm));
-            q += (veilTo - q) * veil;
+            q += (veilTo + (i - 1) * cool - q) * veil;  // smoke with a little blue in it
             q += (255 - q) * w + noise;
             o |= min(oa, (uint32_t)(max(0.f, min(255.f, q)) * a + .5f)) << (16 - i * 8);
         }
@@ -99,7 +99,7 @@ void glassSheet(Surf& s, const Surf& back, float X, float Y, float WW, float HH,
     }
 }
 
-static bool lost(const Surf& pic, bool darkInk, bool& plain, float most = .7f) {
+static bool lost(const Surf& pic, bool& plain, float most = .7f) {  // nearly as dark as the glass; plain = and without colours
     float all = 0, near_ = 0, color = 0;
     const int d = max(1, pic.w / 32);
     if (pic.p) for (int y = 0; y < pic.h; y += d) for (int x = 0; x < pic.w; x += d) {
@@ -108,22 +108,48 @@ static bool lost(const Surf& pic, bool darkInk, bool& plain, float most = .7f) {
         if (a < 24) continue;
         const float r = ((c >> 16) & 255) * 255 / a, g = ((c >> 8) & 255) * 255 / a, b = (c & 255) * 255 / a, l = .3f * r + .59f * g + .11f * b;
         all += a;
-        if (darkInk ? l > 200 : l < 62) near_ += a;
+        if (l < 88 && max(r, max(g, b)) < 165) near_ += a;
         if (max(r, max(g, b)) - min(r, min(g, b)) > 34) color += a;
     }
     plain = color < all * .06f;
     return near_ > all * most;
 }
-bool glassLost(const Surf& pic, bool darkInk) { bool plain; return lost(pic, darkInk, plain); }
-Col glassUnder(bool darkInk) { return darkInk ? Col{ 0x334155, .82f } : Col{ 0xE2E8F0, .82f }; }
-void glassPic(Surf& s, const Surf& pic, int x, int y, bool darkInk) {
+// A dark picture gets a thin bright edge inside its own shape, the way light runs along the edge of glass. Nothing is put behind it.
+void glassEdge(Surf& pic, float most) {
     bool plain;
-    if (!lost(pic, darkInk, plain, .45f)) { blit(s, pic, x, y, 1); return; }
-    if (!plain) { const float o = 3; roundRect(s, x / S - o, y / S - o, pic.w / S + 2 * o, pic.h / S + 2 * o, 6, glassUnder(darkInk)); blit(s, pic, x, y, 1); return; }
+    if (!pic.p || !lost(pic, plain, most)) return;
+    const int w = pic.w, h = pic.h;
+    const float wide = max(1.f, w / 34.f);
+    const int n = (int)ceilf(wide);
+    std::vector<uint8_t> a((size_t)w * h);
+    for (size_t i = 0; i < a.size(); i++) a[i] = (uint8_t)max(0, min(255, ((int)(pic.p[i] >> 24) - 90) * 2));  // its soft shadow does not count as its shape
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const uint32_t own = pic.p[(size_t)y * w + x] >> 24;
+        if (!a[(size_t)y * w + x]) continue;
+        float edge = 0;
+        for (int v = -n; v <= n; v++) for (int u = -n; u <= n; u++) {
+            const float near_ = min(1.f, wide + .5f - sqrtf((float)(u * u + v * v)));
+            if (near_ <= edge) continue;
+            const int X = x + u, Y = y + v;
+            const float open = X < 0 || Y < 0 || X >= w || Y >= h ? 1 : 1 - a[(size_t)Y * w + X] / 255.f;
+            edge = max(edge, near_ * open);
+        }
+        if (edge <= 0) continue;
+        const float k = edge * a[(size_t)y * w + x] / 255 * (.78f - .26f * y / h);  // the light comes from above
+        const uint32_t c = pic.p[(size_t)y * w + x];
+        uint32_t o = own << 24;
+        for (int i = 0; i < 24; i += 8) { const float q = (float)((c >> i) & 255); o |= min(own, (uint32_t)(q + (own - min((float)own, q)) * k + .5f)) << i; }
+        pic.p[(size_t)y * w + x] = o;
+    }
+}
+void glassPic(Surf& s, const Surf& pic, int x, int y) {
+    bool plain;
+    if (!lost(pic, plain, .45f)) { blit(s, pic, x, y, 1); return; }
     Surf t;
     t.alloc(0, 0, pic.w, pic.h);
     if (!t.p) return;
-    for (size_t i = 0; i < (size_t)pic.w * pic.h; i++) {  // light and dark change places, the shape stays
+    if (!plain) { memcpy(t.p, pic.p, (size_t)pic.w * pic.h * 4); glassEdge(t, .45f); }
+    else for (size_t i = 0; i < (size_t)pic.w * pic.h; i++) {  // light and dark change places, the shape stays
         const uint32_t c = pic.p[i], a = c >> 24;
         uint32_t o = a << 24;
         for (int k = 0; k < 24; k += 8) { const uint32_t v = (c >> k) & 255; o |= (a - min(a, v)) << k; }
@@ -131,6 +157,24 @@ void glassPic(Surf& s, const Surf& pic, int x, int y, bool darkInk) {
     }
     blit(s, t, x, y, 1);
     t.release();
+}
+
+// A drop of clear glass on the glass: light gathers along its edge and a little under its upper edge, the middle stays open. lit 0..1 = the mouse is on it.
+void glassDrop(Surf& s, float X, float Y, float WW, float HH, float R, float lit) {
+    if (!s.p) return;
+    const float x0 = X * S - s.x, y0 = Y * S - s.y, x1 = x0 + WW * S, y1 = y0 + HH * S, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2, cx = x0 + hw, cy = y0 + hh, r = min(R * S, min(hw, hh));
+    for (int y = max(s.cy0 - s.y, (int)y0); y < min(s.cy1 - s.y, (int)ceilf(y1)); y++) for (int x = max(s.cx0 - s.x, (int)x0); x < min(s.cx1 - s.x, (int)ceilf(x1)); x++) {
+        const float px = x + .5f, py = y + .5f, in = -boxDist(px, py, cx, cy, hw, hh, r), cover = min(1.f, in + .5f);
+        if (cover <= 0) continue;
+        const float nx = boxDist(px + 1, py, cx, cy, hw, hh, r) - boxDist(px - 1, py, cx, cy, hw, hh, r), ny = boxDist(px, py + 1, cx, cy, hw, hh, r) - boxDist(px, py - 1, cx, cy, hw, hh, r), l = sqrtf(nx * nx + ny * ny) + 1e-4f;
+        const float light = fabsf(nx / l * .55f + ny / l * .84f), t = max(0.f, 1 - max(0.f, in) / (7 * S)), top = max(0.f, 1 - (py - y0) / (y1 - y0) * 1.8f);
+        const float line_ = max(0.f, min(1.f, 1.2f * S - in)) * (.16f + .34f * light * light * light), glow = t * t * (.03f + .09f * light);
+        const float a = cover * min(1.f, (line_ + glow) * (.72f + .5f * lit) + top * top * (.05f + .05f * lit) + .025f + .035f * lit);
+        const uint32_t was = s.p[(size_t)y * s.w + x];
+        uint32_t o = 0;
+        for (int i = 0; i < 32; i += 8) { const float q = (float)((was >> i) & 255); o |= (uint32_t)(q + (255 - q) * a + .5f) << i; }
+        s.p[(size_t)y * s.w + x] = o;
+    }
 }
 
 void glassSmoke(Surf& s, float X, float Y, float WW, float HH, float R, float a) {
@@ -204,7 +248,43 @@ void glassIcon(Surf& s, int ico, float X, float Y, float size, Col c) {
     case IC_PAUSE: L({ 8, 5.5f, 8, 18.5f }); L({ 16, 5.5f, 16, 18.5f }); break;
     case IC_PLUS: L({ 12, 5, 12, 19 }); L({ 5, 12, 19, 12 }); break;
     case IC_HIDE: A(12, 17, 10.5f, 218, 322); A(12, 7, 10.5f, 38, 142); O(12, 12, 2.6f); L({ 5, 20, 19, 4 }); break;
+    case IC_SLIDERS: for (int i = 0; i < 3; i++) { const float y = 6.f + i * 6, x = i == 1 ? 15.5f : 8.5f; L({ 3.5f, y, x - 2.4f, y }); L({ x + 2.4f, y, 20.5f, y }); O(x, y, 2.4f); } break;
+    case IC_SHRINK: L({ 9.5f, 4, 9.5f, 9.5f, 4, 9.5f }); L({ 14.5f, 4, 14.5f, 9.5f, 20, 9.5f }); L({ 9.5f, 20, 9.5f, 14.5f, 4, 14.5f }); L({ 14.5f, 20, 14.5f, 14.5f, 20, 14.5f }); break;
+    case IC_LEAVE: L({ 10.5f, 4.5f, 4.5f, 4.5f, 4.5f, 19.5f, 10.5f, 19.5f }); L({ 10, 12, 20.5f, 12 }); L({ 16.5f, 8, 20.5f, 12, 16.5f, 16 }); break;
+    case IC_REFRESH: A(12, 12, 7.8f, -20, 270); L({ 12.2f, 1.2f, 15.6f, 4.3f, 12.2f, 7.6f }); break;
+    case IC_SIZE: L({ 13.5f, 4.5f, 19.5f, 4.5f, 19.5f, 10.5f }); L({ 10.5f, 19.5f, 4.5f, 19.5f, 4.5f, 13.5f }); L({ 19, 5, 5, 19 }); break;
     }
+}
+
+void glassCarry(const Surf* pic, POINT at) {
+    static HWND wnd;
+    static SIZE z;
+    if (!pic || !pic->p) { if (wnd) DestroyWindow(wnd); wnd = 0; return; }
+    if (wnd) { SetWindowPos(wnd, HWND_TOPMOST, at.x - z.cx / 2, at.y - z.cy / 2, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE); return; }
+    const int room = (int)roundf(8 * S);
+    z = { pic->w + 2 * room, pic->h + 2 * room };
+    Surf t;
+    t.alloc(0, 0, z.cx, z.cy);
+    if (!t.p) return;
+    roundRect(t, 0, 0, z.cx / S, z.cy / S, 10, { 0x1F2937, .72f }, { 0xFFFFFF, .3f });
+    glassPic(t, *pic, room, room);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = z.cx; bi.bmiHeader.biHeight = -z.cy; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    void* bits = 0;
+    HDC dc = CreateCompatibleDC(0);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, 0, 0);
+    if (bmp) {
+        memcpy(bits, t.p, (size_t)z.cx * z.cy * 4);
+        HGDIOBJ old = SelectObject(dc, bmp);
+        wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"Static", L"", WS_POPUP, at.x - z.cx / 2, at.y - z.cy / 2, z.cx, z.cy, 0, 0, GetModuleHandleW(0), 0);
+        POINT to = { at.x - z.cx / 2, at.y - z.cy / 2 }, from = {};
+        BLENDFUNCTION f = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        if (wnd) { UpdateLayeredWindow(wnd, 0, &to, &z, dc, &from, 0, &f, ULW_ALPHA); ShowWindow(wnd, SW_SHOWNOACTIVATE); }
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+    }
+    DeleteDC(dc);
+    t.release();
 }
 
 // ================================================================ panes
@@ -242,7 +322,6 @@ bool Pane::show(float W, float H, int left, int top, float round, bool active, f
     blurColor(back, (int)((tiles.empty() ? 6 + 5 * body : 7) * S));
     back.x = back.y = -m;
     back.unclip();
-    darkInk = glassLuma(back, 0, 0, W, H) > 142;
     base.alloc(-m, -m, pw, ph);
     dc = CreateCompatibleDC(0);
     BITMAPINFO bi = {};
@@ -253,13 +332,13 @@ bool Pane::show(float W, float H, int left, int top, float round, bool active, f
     SelectObject(dc, bmp);
     s = Surf(); s.x = s.y = -m; s.w = pw; s.h = ph; s.p = (uint32_t*)bits; s.unclip();
     memset(base.p, 0, (size_t)pw * ph * 4);
-    s.shade = darkInk ? 0 : .34f;
+    s.shade = .34f;
     if (tiles.empty()) {
         softShadow(base, 0, 6, W, H, round, 18, .26f);
-        glassSheet(base, back, 0, 0, W, H, round, darkInk, body);
+        glassSheet(base, back, 0, 0, W, H, round, false, body);
     } else {
         for (auto& t : tiles) softShadow(base, t.x, t.y + 3, t.w, t.h, t.r, 12, .22f);
-        for (auto& t : tiles) glassSheet(base, back, t.x, t.y, t.w, t.h, t.r, darkInk, body);
+        for (auto& t : tiles) glassSheet(base, back, t.x, t.y, t.w, t.h, t.r, false, body);
     }
     back.release();
 
@@ -353,7 +432,7 @@ LRESULT Pane::proc(UINT m, WPARAM wp, LPARAM l) {
     case WM_CAPTURECHANGED: if (carrying) { carrying = false; carry(x, y, 2); } held = {}; return 0;
     case WM_RBUTTONUP: { const Zone z = at(); if (z.id) context(z.id, z.arg); return 0; }
     case WM_MOUSEWHEEL: wheel(GET_WHEEL_DELTA_WPARAM(wp)); return 0;
-    case WM_SETCURSOR: SetCursor(LoadCursorW(0, hot.id ? IDC_HAND : IDC_ARROW)); return TRUE;
+    case WM_SETCURSOR: SetCursor(LoadCursorW(0, cursor())); return TRUE;
     case WM_KEYDOWN: if (!key(wp) && wp == VK_ESCAPE) close(); return 0;
     case WM_CHAR: type((wchar_t)wp); return 0;
     case WM_ACTIVATE:

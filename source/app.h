@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION "3.8.1"          // shown in Settings; keep app.rc and app.manifest the same
+#define APP_VERSION "3.12.1"          // shown in Settings; keep app.rc and app.manifest the same
 
 #ifndef APP_ID
 #define APP_ID L"PortableDesktop"    // build with another one to run a test copy next to the real app

@@ -18,8 +18,8 @@ using std::min; using std::max;
 #undef small  // a name that the Windows headers take
 
 #define WM_DOCK_TRAY (WM_APP + 40)
-enum { TD_ANIM = 1, TD_TICK, TD_SCAN, TD_WATCH, TD_TRAY, TD_SAY };
-static const float GAP = 10, PADX = 12, PADT = 8, PADB = 12, AIR = 6, MAG = 1.42f, UTIL = 34, TRAY = 30;  // AIR = above and below the dock
+enum { TD_ANIM = 1, TD_TICK, TD_SCAN, TD_WATCH, TD_TRAY, TD_BAR };
+static const float GAP = 10, PADX = 12, MAG = 1.42f, UTIL = 28, TRAY = 24;  // TRAY: the room of a tray icon, which is 16 large as in Windows
 
 struct App {
     wstr file, exe, aumid, name;   // file = what is started
@@ -35,7 +35,7 @@ struct Win { HWND h; DWORD pid; wstr file, exe, aumid, name; };
 static HWND g_dock, g_main;
 static HMONITOR g_mon, g_home;    // the screen the dock is on now; the one of the desktop itself
 static RECT g_mr;                  // the monitor
-static int g_size = 42, g_nextId = 1;
+static int g_size = 42, g_sized, g_nextId = 1;  // g_sized = the size that the icons and the room for apps were made for
 static bool g_magnify = true, g_taken, g_raised, g_hidden;
 static uint32_t g_screens;         // the other screens that belong to the desktop, see screenBit()
 static int g_wasAuto = -1;         // the taskbar hid by itself before we came
@@ -51,7 +51,11 @@ static UINT g_shellMsg, g_taskbarMsg;
 static HWINEVENTHOOK g_hookFront, g_hookShow;
 static HBITMAP g_bmp; static HDC g_dc; static Surf g_s;  // the dock picture; g_s.p belongs to g_bmp
 static Surf g_back;                // blurred background behind the dock
-static bool g_inkDark;
+static bool g_over;                // the dock floats on top of an app, which shines through it
+static bool g_barTo;     // the dock is a sheet of glass from side to side, and what stands on it shines through
+static float g_bar;                // how far it has become that sheet 0..1
+static Surf g_seen, g_sheet;       // the lower part of the app as it was last seen; the sheet made of it
+static bool g_wide = true;         // pinned: a sheet of glass from side to side; false = it keeps floating
 static bool g_autoHide = true;     // slides away as soon as an app needs its place
 static bool g_want = true, g_held; // it should be visible; the mouse keeps it there
 static bool g_snap, g_redraw;      // the background is a picture of the apps behind it; something besides its position changed
@@ -60,24 +64,32 @@ static int g_menus;                // menus of the dock that are open
 static ULONGLONG g_away;           // when the mouse left
 static float g_amp, g_mouse = -1;  // how far the icons have grown 0..1; mouse in the dock
 static int g_hot = -1, g_down = -1, g_drag = -1;
-static float g_downX;
+static float g_downX, g_downY;
+static int g_trayDrag;             // the id of the tray icon that is being dragged
+static bool g_trayOut, g_lure;     // let go now it leaves the dock; one from the panel is above the dock
+static bool dragging() { return g_drag >= 0 || g_trayDrag; }
 static ULONGLONG g_last;
 static wstr g_time, g_date;
-static wstr g_say;                 // shown instead of the name of the button, such as the brightness while it changes
-static ULONGLONG g_sayEnd;
-static int g_unread;
+static int g_unread, g_rev;           // g_rev counts new pictures of icons
+static int g_still; static UINT g_pace; static ULONGLONG g_saw;  // how the sheet of glass follows the app, see barFollow()
 
 // Things in the dock besides apps, as positions: 0 = start, then the apps, then these, then the tray icons (which stand beside U_TRAY).
 // U_SET is as large as an app and stands next to Start.
-enum { U_SET, U_TRAY, U_QUICK, U_CLOCK, U_LEAVE, U_COUNT };
-static const wchar_t* const UNAME[] = { L"Settings", L"More Tray Icons", L"Control Center", L"Calendar and Notifications", L"Leave Desktop Mode" };
+enum { U_SET, U_TRAY, U_QUICK, U_CLOCK, U_COUNT };
+static const wchar_t* const UNAME[] = { L"Settings", L"More Tray Icons", L"Control Center", L"Calendar and Notifications" };
 static float g_ux[U_COUNT + 1], g_x0, g_x1, g_rest0, g_rest1, g_startX, g_startW, g_startK = 1, g_startMid, g_setW, g_setK = 1, g_setMid, g_splitX, g_clockW, g_trayX;
+static bool g_setup;                  // the settings are open
+static bool g_winKey = true;
 
 bool dockOn() { return g_dock != 0; }
 HWND dockRaised() { return g_raised ? g_dock : 0; }
-static float barH() { return g_size + PADT + PADB; }
-float dockRoom() { return g_dock ? barH() + 2 * AIR : 0; }
-static float winH() { return barH() + 2 * AIR + g_size * (MAG - 1) + 44; }
+static float tight() { return g_autoHide || !g_wide ? 1 : max(.7f, min(1.f, g_size / 42.f)); }  // a small bar takes no more room than it needs
+static float padT() { return 8 * tight(); }
+static float padB() { return 12 * tight(); }
+static float air() { return 6 * tight(); }  // above and below the dock
+static float barH() { return g_size + padT() + padB(); }
+float dockRoom() { return g_dock ? barH() + 2 * air() : 0; }
+static float winH() { return barH() + 2 * air() + g_size * (MAG - 1) + 44; }
 
 static bool peekOpen();            // the previews of the windows of an app
 static void peekClose();
@@ -141,7 +153,7 @@ static void setRoom(HMONITOR m, bool ours, bool bar) {
         else if (late) w.right = bar ? b.left : a.right;
         else w.left = bar ? b.right : a.left;
     }
-    if (ours && !g_autoHide && m == g_mon) w.bottom = a.bottom - (LONG)ceilf(dockRoom() * S);
+    if (ours && !g_autoHide && g_wide) w.bottom = a.bottom - (LONG)ceilf(dockRoom() * S);
     if (EqualRect(&w, &mi.rcWork) || w.right - w.left < 200 || w.bottom - w.top < 200) return;
     if (!SystemParametersInfoW(SPI_SETWORKAREA, 0, &w, 0)) return;
     DWORD shell = 0;
@@ -156,7 +168,13 @@ static void setRoom(HMONITOR m, bool ours, bool bar) {
 }
 static void reserve() {
     if (!g_taken) return;
-    EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM) -> BOOL { if (ours(m)) setRoom(m, true, false); return TRUE; }, 0);
+    EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM) -> BOOL {
+        static std::vector<HMONITOR> had;  // a screen without a taskbar of its own gets its room back here
+        auto was = std::find(had.begin(), had.end(), m);
+        if (ours(m)) { if (was == had.end()) had.push_back(m); setRoom(m, true, false); }
+        else if (was != had.end()) { had.erase(was); setRoom(m, false, g_wasAuto <= 0); }
+        return TRUE;
+    }, 0);
 }
 static bool covers(HMONITOR m) { return !g_home || ours(m); }  // the guard does not know which screen it was
 static void giveBack(int wasAuto) {
@@ -440,20 +458,94 @@ static bool covered() {  // an app reaches into the place of the dock
     }
     return false;
 }
+static bool g_side;                // it is about the dock of another screen now, see Side
 static void gone() {  // it is out of sight
-    peekClose();
-    g_shown = 0; g_amp = 0; g_hot = -1; g_mouse = -1; g_snap = false;
-    g_back.release();
+    if (!g_side) peekClose();
+    g_shown = 0; g_amp = 0; g_hot = -1; g_mouse = -1; g_snap = false; g_barTo = g_over = false; g_bar = 0;
+    KillTimer(g_dock, TD_BAR);
+    g_back.release(); g_seen.release(); g_sheet.release();
     ShowWindow(g_dock, SW_HIDE);
 }
+static bool fills(HWND f, HMONITOR m, const RECT& a);
+static bool shine() {  // looks at the app again; false = nothing has changed
+    const int room = (int)ceilf(dockRoom() * S), w = g_mr.right - g_mr.left;
+    Surf now;
+    now.alloc(g_mr.left, g_mr.bottom - 2 * room, w, room);
+    if (!glassScreen(now) || (g_sheet.p && g_seen.p && g_seen.w == w && g_seen.h == room && !memcmp(g_seen.p, now.p, (size_t)w * room * 4))) { now.release(); return false; }
+    g_seen.release();
+    g_seen = now;
+    Surf back;                         // as if the app went on below, upside down so that it joins without a seam
+    back.alloc(0, 0, w, room);
+    if (g_sheet.w != w || g_sheet.h != room) g_sheet.alloc(0, 0, w, room);
+    if (!back.p || !g_sheet.p) { back.release(); return false; }
+    for (int y = 0; y < room; y++) memcpy(back.p + (size_t)y * w, now.p + (size_t)(room - 1 - y) * w, (size_t)w * 4);
+    blurColor(back, (int)(15 * S));  // lines of text melt into soft light
+    memset(g_sheet.p, 0, (size_t)w * room * 4);
+    glassSheet(g_sheet, back, -40, 0, w / S + 80, room / S + 40, 0, false, .35f);  // only its upper edge is in view
+    const int rim = min(room - 1, (int)ceilf(1.35f * S));  // a line across the whole screen has to be quieter than the edge of a small pane
+    for (int y = 0; y < rim; y++) for (int x = 0; x < w; x++) {
+        uint32_t& a = g_sheet.p[(size_t)y * w + x];
+        const uint32_t b = g_sheet.p[(size_t)rim * w + x];
+        a = (a & b) + (((a ^ b) & 0xFEFEFEFE) >> 1);  // half way between the two
+    }
+    back.release();
+    return true;
+}
+// The dock lies over the app, so what is behind it cannot be read. The strip just above it stands in for that, upside down so that both join.
+static bool glance() {  // looks at that strip again; false = nothing has changed
+    const int room = (int)ceilf(dockRoom() * S), w = g_mr.right - g_mr.left;
+    Surf now;
+    now.alloc(g_mr.left, g_mr.bottom - 2 * room, w, room);
+    if (!glassScreen(now) || (g_seen.p && g_seen.w == w && g_seen.h == room && !memcmp(g_seen.p, now.p, (size_t)w * room * 4))) { now.release(); return false; }
+    g_seen.release();
+    g_seen = now;
+    g_back.release();
+    return true;
+}
+static void overLook() {
+    if (!g_want || g_hidden) return;   // it keeps its look while it slides away
+    const bool to = !g_raised && (g_autoHide ? g_over : !g_wide) && covered();
+    if (to == g_over) return;
+    g_over = to;
+    g_seen.release(); g_back.release();
+    if (to) { glance(); g_still = 0; g_pace = 40; SetTimer(g_dock, TD_BAR, 40, 0); } else KillTimer(g_dock, TD_BAR);
+    draw();
+}
+static void barLook() {
+    overLook();
+    const bool to = !g_autoHide && g_wide && g_want && !g_hidden;
+    if (to == g_barTo) return;
+    if (to) shine();
+    if (to && !g_sheet.p) return;
+    g_barTo = to;
+    if (to) SetTimer(g_dock, TD_BAR, 40, 0); else if (!g_over) KillTimer(g_dock, TD_BAR);  // the small dock over an app looks at it too
+    animate();
+}
+static void barFollow() {  // quick while something moves in the app, seldom while it stands still, hardly ever while a game runs on another screen
+    if (!g_barTo && !g_over) return;
+    const ULONGLONG now = GetTickCount64();
+    MONITORINFO mi = { sizeof mi };
+    HWND f = GetForegroundWindow();
+    const HMONITOR m = f ? screenOf(f) : g_mon;
+    const bool game = m != g_mon && f != g_main && GetMonitorInfoW(m, &mi) && fills(f, m, mi.rcMonitor);
+    if (game && now - g_saw < 1000) return;
+    g_saw = now;
+    if (!g_menus && !panelOpen() && !peekOpen()) {  // those lie over the app
+        const bool rest = g_hot < 0 && g_mouse < 0 && g_amp <= 0 && g_shown >= 1;  // enlarged icons and names stand in the strip that is looked at
+        if (g_barTo ? shine() : rest && glance()) { g_still = 0; draw(); } else g_still++;
+    }
+    const UINT want = game ? 250 : g_still > 25 ? 100 : 33;
+    if (want != g_pace || g_still <= 1) { g_pace = want; SetTimer(g_dock, TD_BAR, want, 0); }
+}
+static void anim();
 static void decide() {
     if (!g_dock) return;
-    const bool used = g_held || g_drag >= 0 || g_menus || panelOpen() || peekOpen();
+    const bool used = g_held || dragging() || g_menus || panelOpen() || peekOpen() || (g_setup && !g_hidden);  // while it is being set it can be seen
     const bool want = used || (!g_hidden && (!g_autoHide || g_raised || !covered()));
     if (want && !g_want) {
         g_want = true;
         if (g_shown <= 0) {
-            g_snap = g_mon != g_home || (!g_raised && covered());
+            g_snap = g_autoHide && (g_mon != g_home || (!g_raised && covered()));
             g_back.release();
             draw();
             toTop(SWP_SHOWWINDOW);
@@ -461,6 +553,7 @@ static void decide() {
         animate();
     } else if (!want && g_want) { g_want = false; animate(); }
     else if (want && g_snap && g_mon == g_home && (g_raised || !covered())) { g_snap = false; g_back.release(); draw(); }
+    barLook();
 }
 static void hold(bool on) {
     g_away = 0;
@@ -493,7 +586,7 @@ static void follow(POINT p) {  // the mouse is pushed against the bottom of anot
     static int rest;
     MONITORINFO mi = { sizeof mi };
     const HMONITOR m = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
-    if (m == g_mon || g_held || g_drag >= 0 || g_menus || panelOpen() || peekOpen() || !ours(m) || !GetMonitorInfoW(m, &mi) || p.y < mi.rcMonitor.bottom - 2 ||
+    if (m == g_mon || g_held || dragging() || g_menus || panelOpen() || peekOpen() || !ours(m) || !GetMonitorInfoW(m, &mi) || p.y < mi.rcMonitor.bottom - 2 ||
         GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0 || !freeMouse()) { rest = 0; return; }
     if (++rest < 3) return;
     rest = 0;
@@ -505,6 +598,7 @@ static void follow(POINT p) {  // the mouse is pushed against the bottom of anot
     moveTo(m);
     hold(true);
 }
+static void sides(bool now);
 // The place of the mouse is looked up instead of waiting for it to touch a window: something else may lie over the edge of the screen.
 static void watch() {
     static int rest;
@@ -517,7 +611,7 @@ static void watch() {
     const ULONGLONG now = GetTickCount64();
     if (g_held) {
         rest = 0;
-        if ((in && (p.y >= g_mr.bottom - 3 || (x > g_x0 - 24 && x < g_x1 + 24 && up < dockRoom() + 8))) || g_drag >= 0 || g_menus || panelOpen() || peekOpen() || trayMenu(p)) g_away = 0;
+        if ((in && (p.y >= g_mr.bottom - 3 || (x > g_x0 - 24 && x < g_x1 + 24 && up < dockRoom() + 8))) || dragging() || g_menus || panelOpen() || peekOpen() || trayMenu(p)) g_away = 0;
         else if (!g_away) g_away = now;
         else if (now - g_away > 240) hold(false);
     } else if (!g_want && line) {
@@ -526,11 +620,12 @@ static void watch() {
         rest = need ? rest + 1 : 0;
         if (need && rest >= need && (!g_hidden || freeMouse())) { rest = 0; hold(true); }
     } else rest = 0;
-    if (g_screens) follow(p);
+    if (g_screens && g_autoHide) follow(p);
+    sides(false);
     peekWatch(p);
     isles(p);
     if (g_held || g_want || now - looked >= 250) { looked = now; decide(); }
-    const UINT want = g_held ? 80 : !g_want || islandUp() ? 60 : 250;
+    const UINT want = g_held ? 80 : !g_want || islandUp() ? 60 : g_autoHide ? 250 : 100;
     static HWND of;
     if (want != pace || of != g_dock) { pace = want; of = g_dock; SetTimer(g_dock, TD_WATCH, want, 0); }
 }
@@ -544,6 +639,7 @@ static void raiseDesktop() {
     SendMessageW(g_main, WM_APP_DOCK, DK_TOP, 0);
     if (g_dock) toTop(0);
     decide();
+    sides(true);
 }
 void dockRaise() { if (g_dock) raiseDesktop(); }
 static bool fills(HWND f, HMONITOR m, const RECT& a) {  // a game or a video on the whole screen; a maximized window is not that
@@ -551,9 +647,53 @@ static bool fills(HWND f, HMONITOR m, const RECT& a) {  // a game or a video on 
     return IsWindowVisible(f) && !IsIconic(f) && screenOf(f) == m && GetWindowRect(f, &r) && r.left <= a.left && r.top <= a.top && r.right >= a.right && r.bottom >= a.bottom && !(IsZoomed(f) && (GetWindowLongPtrW(f, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME)));
 }
 static bool fills(HWND f) { return fills(f, g_mon, g_mr); }
+static bool winStart(HWND f) {  // the Start or the search of Windows
+    static HWND last; static DWORD of; static bool is;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(f, &pid);
+    if (f == last && pid == of) return is;
+    last = f; of = pid; is = false;
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t b[1024] = L"";
+        DWORD n = 1024;
+        if (QueryFullProcessImageNameW(p, 0, b, &n)) { const wchar_t* e = wcsrchr(b, L'\\'); e = e ? e + 1 : b; is = !_wcsicmp(e, L"StartMenuExperienceHost.exe") || !_wcsicmp(e, L"SearchHost.exe"); }
+        CloseHandle(p);
+    }
+    return is;
+}
+static void toFront(HWND h) {
+    if (SetForegroundWindow(h) && GetForegroundWindow() == h) return;
+    INPUT i = {};                      // Windows gives the front to who had the last input: a mouse that does not move
+    i.type = INPUT_MOUSE;
+    SendInput(1, &i, sizeof i);
+    SetForegroundWindow(h);
+    if (GetForegroundWindow() != h) SwitchToThisWindow(h, TRUE);
+}
+static void panel(int which, float x);
+// The Windows key cannot be taken without listening to the whole keyboard. But its Start comes in front, and ours takes its place.
+static void ownStart() {
+    if (g_hidden || g_menus || dragging()) return;
+    MONITORINFO mi = { sizeof mi };
+    if (g_front && IsWindow(g_front) && GetMonitorInfoW(screenOf(g_front), &mi) && fills(g_front, screenOf(g_front), mi.rcMonitor)) return;  // not over a game
+    POINT p;
+    GetCursorPos(&p);
+    const wstr under = cls(GetAncestor(WindowFromPoint(p), GA_ROOT));
+    if (GetAsyncKeyState(VK_LBUTTON) < 0 || under == L"Shell_SecondaryTrayWnd" || (under == L"Shell_TrayWnd" && !g_taken)) return;  // clicked in the taskbar of Windows on another screen
+    if (panelOpen() == PN_START || GetTickCount64() - panelStartShut() < 400) {  // it was open: the key closes it, as in Windows
+        panelClose();
+        toFront(!g_raised && g_front && IsWindow(g_front) && !IsIconic(g_front) ? g_front : g_main);
+        return;
+    }
+    panel(PN_START, (g_rest0 + g_rest1) / 2);
+    if (HWND h = panelWindow()) toFront(h);
+}
+void dockWinKey(bool on) { g_winKey = on; }
 static void checkFront() {
+    static bool started;
     HWND f = GetForegroundWindow();
     if (!f) return;
+    if (g_winKey && winStart(f)) { if (!started) { started = true; ownStart(); } return; }
+    started = false;
     const wstr c = cls(f);
     if (c == L"Progman" || c == L"WorkerW") {  // Win+D: our desktop takes the place of the Windows one
         POINT p;
@@ -597,6 +737,130 @@ static bool busy(HMONITOR m, const RECT& r) {  // a game or a video has that scr
     }
     return false;
 }
+struct Side {  // the pinned dock on another screen. All of it is drawn by the same code: its state trades places with that of the dock
+    HWND wnd = 0; HMONITOR mon = 0; RECT mr = {};
+    HBITMAP bmp = 0; HDC dc = 0; Surf s, back, seen, sheet;
+    bool barTo = false, over = false, want = false, held = false, snap = false, redraw = false, hidden = false;
+    float bar = 0, shown = 0, amp = 0, mouse = -1, rest0 = 0, rest1 = 0;
+    int hot = -1, down = -1, drag = -1, still = 0;
+    UINT pace = 0;
+    ULONGLONG last = 0, saw = 0, looked = 0;
+    HWND full = 0;
+    uint64_t sig = 0;                  // what it shows
+};
+static std::vector<Side*> g_sides;
+static void trade(Side& o) {
+    using std::swap;
+    swap(g_dock, o.wnd); swap(g_mon, o.mon); swap(g_mr, o.mr);
+    swap(g_bmp, o.bmp); swap(g_dc, o.dc); swap(g_s, o.s); swap(g_back, o.back); swap(g_seen, o.seen); swap(g_sheet, o.sheet);
+    swap(g_barTo, o.barTo); swap(g_over, o.over); swap(g_want, o.want); swap(g_held, o.held); swap(g_snap, o.snap); swap(g_redraw, o.redraw); swap(g_hidden, o.hidden);
+    swap(g_bar, o.bar); swap(g_shown, o.shown); swap(g_amp, o.amp); swap(g_mouse, o.mouse); swap(g_rest0, o.rest0); swap(g_rest1, o.rest1);
+    swap(g_hot, o.hot); swap(g_down, o.down); swap(g_drag, o.drag); swap(g_still, o.still);
+    swap(g_pace, o.pace); swap(g_last, o.last); swap(g_saw, o.saw); swap(g_full, o.full);
+}
+static void layout();
+template <class F> static void with(Side& o, F f) { trade(o); g_side = true; f(); g_side = false; trade(o); layout(); }
+static uint64_t looks() {  // changes with everything that all docks show
+    uint64_t h = 1469598103934665603ull;
+    auto add = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; h ^= h >> 29; };
+    for (auto& a : g_apps) { add(a.id); add((a.win.empty() ? 0 : 1) + (a.flash ? 2 : 0) + (a.pinned ? 4 : 0) + (g_front && std::find(a.win.begin(), a.win.end(), g_front) != a.win.end() ? 8 : 0)); }
+    for (wchar_t c : g_time + g_date) add(c);
+    add(g_unread); add(g_rev); add(g_size); add(g_tray.size());
+    return h;
+}
+static void dropSide(Side* o) {
+    HWND w = o->wnd;
+    if (o->bmp) DeleteObject(o->bmp);
+    if (o->dc) DeleteDC(o->dc);
+    o->back.release(); o->seen.release(); o->sheet.release();
+    delete o;
+    DestroyWindow(w);
+}
+static void dropSides() { std::vector<Side*> all; all.swap(g_sides); for (Side* o : all) dropSide(o); }
+static LRESULT CALLBACK sideProc(HWND h, UINT m, WPARAM w, LPARAM l);
+static void sides(bool now) {  // the pinned dock stands on every screen of ours, and stays away from games and videos there
+    static ULONGLONG listed;
+    static std::vector<HMONITOR> mon;
+    const ULONGLONG t = GetTickCount64();
+    if (!g_dock || g_autoHide || !g_screens) { if (!g_sides.empty()) dropSides(); return; }
+    if (now || t - listed >= 1000) {
+        listed = t;
+        mon.clear();
+        EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM) -> BOOL { if (ours(m) && m != g_mon) mon.push_back(m); return TRUE; }, 0);
+        for (size_t i = g_sides.size(); i--;) if (std::find(mon.begin(), mon.end(), g_sides[i]->mon) == mon.end()) { Side* o = g_sides[i]; g_sides.erase(g_sides.begin() + i); dropSide(o); }
+        for (HMONITOR m : mon) {
+            if (std::any_of(g_sides.begin(), g_sides.end(), [&](Side* o) { return o->mon == m; })) continue;
+            MONITORINFO mi = { sizeof mi };
+            if (!GetMonitorInfoW(m, &mi)) continue;
+            WNDCLASSW c = {};
+            c.lpfnWndProc = sideProc; c.hInstance = GetModuleHandleW(0); c.lpszClassName = APP_ID L"Side";
+            RegisterClassW(&c);
+            Side* o = new Side();
+            o->mon = m; o->mr = mi.rcMonitor;
+            o->wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, c.lpszClassName, L"Dock", WS_POPUP, o->mr.left, o->mr.bottom - 100, 100, 100, 0, 0, c.hInstance, 0);
+            if (!o->wnd) { delete o; continue; }
+            if (auto drops = SYS("shell32.dll", DragAcceptFiles)) drops(o->wnd, TRUE);
+            g_sides.push_back(o);
+        }
+    }
+    const uint64_t sig = looks();
+    const bool hop = std::any_of(g_apps.begin(), g_apps.end(), [](const App& a) { return a.hop != 0; });
+    for (Side* o : g_sides) {
+        const bool look = now || t - o->looked >= 200, other = o->sig != sig;
+        if (!look && !other && !hop) continue;
+        const bool hide = look ? busy(o->mon, o->mr) : o->hidden;
+        if (look) o->looked = t;
+        o->sig = sig;
+        with(*o, [&] {
+            g_hidden = hide;
+            if (!hide && !g_want) {
+                g_want = true;
+                if (g_shown <= 0) { g_back.release(); draw(); toTop(SWP_SHOWWINDOW); }
+                animate();
+            } else if (hide && g_want) { g_want = false; animate(); }
+            else if (now && g_want) toTop(0);
+            if (g_want && other) draw();
+            if (g_want && hop) animate();
+            barLook();
+        });
+    }
+}
+static void takeOver(Side& o) {  // the mouse came to that dock: from now on it is the one that answers, and the other one only shows
+    if (g_menus || dragging()) return;
+    if (panelOpen()) panelClose();
+    peekClose();
+    trade(o);
+    std::swap(g_dock, o.wnd);          // the windows go across, since much depends on which one is the dock
+    o.held = o.redraw = false; o.hot = o.down = o.drag = -1; o.mouse = -1; o.amp = 0;
+    g_full = 0; g_hidden = false;
+    for (HWND w : { g_dock, o.wnd }) { KillTimer(w, TD_ANIM); KillTimer(w, TD_BAR); }
+    g_last = o.last = 0; g_pace = o.pace = 0; g_still = o.still = 0;
+    if (g_barTo || g_over) SetTimer(g_dock, TD_BAR, 33, 0);
+    if (o.barTo || o.over) SetTimer(o.wnd, TD_BAR, 33, 0);
+    draw();
+    toTop(SWP_SHOWWINDOW);
+    animate();
+    with(o, [] { if (g_shown > 0) { draw(); toTop(SWP_SHOWWINDOW); animate(); } else ShowWindow(g_dock, SW_HIDE); });
+    panelScreen(g_mon);
+    SetTimer(g_dock, TD_TRAY, 100, 0);  // tells the tray icons where they are now
+    sides(true);
+}
+static LRESULT CALLBACK sideProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    Side* o = 0;
+    for (Side* q : g_sides) if (q->wnd == h) o = q;
+    if (o && !g_side) switch (m) {
+    case WM_TIMER: with(*o, [&] { if (w == TD_ANIM) anim(); if (w == TD_BAR) barFollow(); }); return 0;
+    case WM_MOUSEMOVE: if (!g_menus && !panelOpen() && !peekOpen()) takeOver(*o); return 0;  // what is open on the other screen stays until a click
+    case WM_LBUTTONDOWN: case WM_RBUTTONUP: case WM_MBUTTONUP:  // same place in the dock, as both windows look alike
+        if (g_menus) return 0;
+        takeOver(*o);
+        return SendMessageW(g_dock, m, w, l);
+    case WM_DROPFILES: return SendMessageW(g_dock, m, w, l);
+    }
+    if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (m == WM_SETCURSOR) { SetCursor(LoadCursorW(0, IDC_ARROW)); return TRUE; }
+    return DefWindowProcW(h, m, w, l);
+}
 static void isles(POINT p) {
     static ULONGLONG looked;
     static bool was;
@@ -609,9 +873,10 @@ static void isles(POINT p) {
         for (HMONITOR m : mon) {
             MONITORINFO mi = { sizeof mi };
             if (!ours(m) || !GetMonitorInfoW(m, &mi) || busy(m, mi.rcMonitor)) continue;
-            const bool here = g_want && m == g_mon;
+            bool here = g_want && m == g_mon;
             RECT d = {};
-            if (here) d = { g_mr.left + (LONG)(g_rest0 * S), g_mr.bottom - (LONG)((barH() + AIR) * S), g_mr.left + (LONG)(g_rest1 * S), g_mr.bottom };
+            for (Side* o : g_sides) if (o->mon == m && o->want) { here = true; d = { o->mr.left + (LONG)(o->rest0 * S), o->mr.bottom - (LONG)((barH() + air()) * S), o->mr.left + (LONG)(o->rest1 * S), o->mr.bottom }; }
+            if (here && m == g_mon) d = { g_mr.left + (LONG)(g_rest0 * S), g_mr.bottom - (LONG)((barH() + air()) * S), g_mr.left + (LONG)(g_rest1 * S), g_mr.bottom };
             spots.push_back({ m, mi.rcMonitor, !here, d });
         }
         islandSpots(spots, g_time);
@@ -654,39 +919,49 @@ static void hookTaskbar() {  // again after Explorer restarts
 
 static void focusWin(HWND h) {
     lowerDesktop();
-    if (IsIconic(h)) ShowWindowAsync(h, SW_RESTORE);
+    if (IsIconic(h) && !ShowWindowAsync(h, SW_RESTORE)) {  // an app that runs as administrator, such as Task Manager, takes no orders from us; Windows itself can still switch to it
+        SwitchToThisWindow(h, TRUE);
+        for (int i = 0; i < 10 && IsIconic(h); i++) Sleep(20);
+        if (IsIconic(h) && cls(h) == L"TaskManagerWindow") deskOpen(L"taskmgr.exe", 0);  // opened again it shows the window it has
+        return;
+    }
     HWND p = GetLastActivePopup(h);
     if (!IsWindowVisible(p)) p = h;
     if (!SetForegroundWindow(p)) SwitchToThisWindow(p, TRUE);
 }
 static void putAway(HWND h) { if (!PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE, 0)) ShowWindowAsync(h, SW_MINIMIZE); }
 
-static HWND g_before;  // the app that was in front when the settings were opened
-static void settings(bool toggle) {
-    const HWND f = g_raised ? g_before : g_front;
-    const bool seen = g_raised || !g_front;  // else they may be open behind an app
-    raiseDesktop();
-    g_before = f;
-    PostMessageW(g_main, WM_APP_DOCK, DK_SETTINGS, toggle && seen);
-}
-void dockBack() {
-    const HWND f = g_before;
-    g_before = 0;
-    if (f && g_dock && g_raised && IsWindow(f) && !IsIconic(f)) focusWin(f);
-}
+static void settings() { PostMessageW(g_main, WM_APP_DOCK, DK_SETTINGS, (LPARAM)g_mon); }  // on this screen, over what is there
+void dockSetup(bool on) { if (g_setup != on) { g_setup = on; if (g_dock) { decide(); sides(true); } } }
+void dockApp(int what, POINT at) { PostMessageW(g_main, WM_APP_DOCK, what, what == DK_SETTINGS ? (LPARAM)MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST) : what == DK_LEAVE); }
 // ================================================================ drawing
 static void makeBack() {
     if (g_back.p) return;
     const int w = g_mr.right - g_mr.left, h = (int)ceilf(winH() * S);
     g_back.alloc(0, (g_mr.bottom - g_mr.top) - h, w, h);
     if (!g_back.p) return;
+    const int room = (int)ceilf(dockRoom() * S);
+    if (g_over && (!g_seen.p || g_seen.w != w || g_seen.h != room)) {
+        Surf b = g_back;
+        g_back = Surf();               // glance() throws the old one away
+        glance();
+        g_back = b;
+    }
+    if (g_over && g_seen.p && g_seen.w == w && g_seen.h == room) {
+        for (int y = 0; y < h; y++) {
+            const int d = h - 1 - y, from = d < room ? d : max(0, 2 * room - 1 - d);
+            memcpy(g_back.p + (size_t)y * w, g_seen.p + (size_t)from * w, (size_t)w * 4);
+        }
+        g_back.x = g_back.y = 0;
+        g_back.unclip();
+        blurColor(g_back, (int)(9 * S));
+        return;
+    }
     if (g_snap) { g_back.x = g_mr.left; g_back.y = g_mr.bottom - h; g_snap = glassScreen(g_back); g_back.x = 0; g_back.y = g_mr.bottom - g_mr.top - h; }
-    if (!g_snap) dockBehind(g_back);
+    if (!g_snap) { if (g_mon == g_home) dockBehind(g_back); else dockBehindOn(g_back, w, g_mr.bottom - g_mr.top); }
     g_back.x = g_back.y = 0;  // from here on in the pixels of the dock window
     g_back.unclip();
     blurColor(g_back, (int)((g_snap ? 5 : 4) * S));
-    g_inkDark = glassLuma(g_back, g_rest0, h / S - dockRoom(), g_rest1 - g_rest0, dockRoom()) > 142;
-    g_s.shade = g_inkDark ? 0 : .34f;
 }
 
 static void stretch(Surf& d, const Surf& s, float X, float Y, float size) {  // device pixels, square picture, two samples each way
@@ -715,15 +990,20 @@ static void stretch(Surf& d, const Surf& s, float X, float Y, float size) {  // 
     }
 }
 
+static float utilW(int u) {
+    if (u == U_CLOCK) return g_clockW;
+    return u == U_QUICK ? 38 : UTIL;
+}
+static float utilsW() { return utilW(U_TRAY) + utilW(U_QUICK) + g_clockW + TRAY * g_tray.size(); }
 static float unit() {  // icon size; smaller when there are too many apps for the screen
-    float most = (g_mr.right - g_mr.left) / S - 40 - PADX * 2 - (UTIL * (U_COUNT - 2) + TRAY * g_tray.size() + g_clockW + 3 * 17);
+    float most = (g_mr.right - g_mr.left) / S - 40 - PADX * 2 - (utilsW() + 2 * 17);
     return min((float)g_size, most / (g_apps.size() + 2) - GAP);
 }
 static TextOpt clockFont(bool top) { TextOpt o; o.size = top ? 13.f : 11.f; o.weight = top ? 600 : 500; o.align = AL_CENTER; return o; }
 
 static void layout() {
     g_clockW = max(textSize(g_time, 200, clockFont(true)).cx, textSize(g_date, 200, clockFont(false)).cx) / S + 18;
-    const float b = unit(), cell = b + GAP, utils = UTIL * (U_COUNT - 2) + TRAY * g_tray.size() + g_clockW + 17;
+    const float b = unit(), cell = b + GAP, utils = utilsW();
     size_t pins = 0;
     while (pins < g_apps.size() && g_apps[pins].pinned) pins++;
     const float split = pins && pins < g_apps.size() ? 17.f : 0;  // a line between what is pinned and what is only open
@@ -746,18 +1026,14 @@ static void layout() {
     g_splitX = 0;
     for (auto& a : g_apps) { if (split && &a == &g_apps[pins]) { g_splitX = x + 8; x += split; } a.x = x; x += a.w; }
     x += 17;
-    for (int u = U_SET + 1; u < U_COUNT; u++) { g_ux[u] = x; x += u == U_CLOCK ? g_clockW : UTIL; if (u == U_CLOCK) x += 17; if (u == U_TRAY) { g_trayX = x; x += TRAY * g_tray.size(); } }
+    for (int u = U_SET + 1; u < U_COUNT; u++) { g_ux[u] = x; x += utilW(u); if (u == U_TRAY) { g_trayX = x; x += TRAY * g_tray.size(); } }
     g_ux[U_COUNT] = x;
     g_x1 = x + PADX;
 }
 
-static void utilIcon(Surf& s, int u, float x, float y, Col c) {  // 18 x 18
-    auto L = [&](std::initializer_list<float> p, bool closed = false) { float q[24]; int n = 0; for (float v : p) { q[n] = (n % 2 ? y : x) + v; n++; } line(s, q, n / 2, closed, 1.6f, c); };
-    switch (u) {
-    case U_TRAY: L({ 4, 11.5f, 9, 6.5f, 14, 11.5f }); break;
-    case U_QUICK: L({ 2, 5.5f, 7, 5.5f }); L({ 12, 5.5f, 16, 5.5f }); circle(s, x + 9.5f, y + 5.5f, 2.3f, 1.6f, c); L({ 2, 12.5f, 4, 12.5f }); L({ 9, 12.5f, 16, 12.5f }); circle(s, x + 6.5f, y + 12.5f, 2.3f, 1.6f, c); break;
-    case U_LEAVE: L({ 8, 2, 3, 2, 3, 16, 8, 16 }); L({ 8, 9, 16, 9 }); L({ 12.5f, 5.5f, 16, 9, 12.5f, 12.5f }); break;
-    }
+static void quickButton(Surf& s, float x, float mid, bool lit, Col ink) {  // on a plate of its own, so that it is found at once
+    glassDrop(s, x + 4, mid - 15, 30, 30, 10, lit ? 1.f : 0.f);
+    glassIcon(s, IC_SLIDERS, x + 9.5f, mid - 9.5f, 19, { ink.rgb, 1 });
 }
 
 static void present() {
@@ -788,15 +1064,19 @@ static void draw() {
     GdiFlush();
     memset(g_s.p, 0, (size_t)w * h * 4);
     makeBack();
+    g_s.shade = .34f * (1 - .5f * g_bar);
     Surf& s = g_s;
-    const float H = h / S, top = H - AIR - barH(), base = H - AIR - PADB, b = unit(), mid = top + barH() / 2;  // base = the icons stand on it
-    const Col ink = { g_inkDark ? 0x111827u : 0xFFFFFFu, .92f }, soft = { ink.rgb, .20f };
-    softShadow(s, g_x0, top + 2, g_x1 - g_x0, barH(), 22, 6, .22f);
-    glassSheet(s, g_back, g_x0, top, g_x1 - g_x0, barH(), 22, g_inkDark, 0);
+    const float H = h / S, top = H - air() - barH(), base = H - air() - padB(), b = unit(), mid = top + barH() / 2;  // base = the icons stand on it
+    const Col ink = { 0xFFFFFF, .95f }, soft = { ink.rgb, .20f };
+    if (g_bar < 1) {
+        softShadow(s, g_x0, top + 2, g_x1 - g_x0, barH(), 22, 6, .22f);
+        glassSheet(s, g_back, g_x0, top, g_x1 - g_x0, barH(), 22, false, 0);
+    }
+    if (g_bar > 0) blit(s, g_sheet, 0, h - g_sheet.h, g_bar);
 
-    auto plate = [&](float x, float w_) { roundRect(s, x, top + 6, w_, barH() - 12, 11, { ink.rgb, .13f }); };
+    auto plate = [&](float x, float w_) { glassDrop(s, x, top + 6, w_, barH() - 12, 11, .5f); };
     const int hu = g_hot - 1 - (int)g_apps.size();
-    auto button = [&](float x, float z, bool lit) { const float d = z / 42; roundRect(s, x + z * .04f, base - z * .96f, z * .92f, z * .92f, 10.5f * d, { ink.rgb, lit ? .28f : .17f }, { 0xFFFFFF, .26f }); };
+    auto button = [&](float x, float z, bool lit) { const float d = z / 42; glassDrop(s, x + z * .04f, base - z * .96f, z * .92f, z * .92f, 10.5f * d, lit ? 1.f : 0.f); };
     {
         const float z = b * g_setK, x = g_ux[U_SET] + GAP / 2;
         button(x, z, hu == U_SET);
@@ -813,7 +1093,6 @@ static void draw() {
         const float z = b * a.k, lift = a.hop ? fabsf(sinf((now - a.hop) * 3.14159f / 480)) * b * .34f : 0;
         const float x = (i == g_drag ? g_mouse - z / 2 : a.x + GAP / 2), y = base - z - lift;
         const Surf& pic = a.small.p && fabsf(z * S - a.small.w) < .6f ? a.small : a.big.p ? a.big : a.small;
-        if (pic.p && glassLost(pic, g_inkDark)) roundRect(s, x - 2, y - 2, z + 4, z + 4, z * .28f, glassUnder(g_inkDark));
         if (&pic == &a.small && pic.p && fabsf(z * S - pic.w) < .6f) blit(s, pic, (int)roundf(x * S), (int)roundf(y * S), 1);
         else if (pic.p) stretch(s, pic, x * S, y * S, z * S);
         else {
@@ -824,15 +1103,16 @@ static void draw() {
         if (a.win.empty()) continue;
         const bool front = g_front && std::find(a.win.begin(), a.win.end(), g_front) != a.win.end();
         const float dw = front ? 14 : 4.5f;
-        roundRect(s, x + z / 2 - dw / 2, base + 4, dw, 4, 2, a.flash ? Col{ 0xFB923C, 1 } : front ? Col{ g_inkDark ? 0x0284C7u : 0x38BDF8u, 1 } : Col{ ink.rgb, .75f });
+        roundRect(s, x + z / 2 - dw / 2, base + 4, dw, 4, 2, a.flash ? Col{ 0xFB923C, 1 } : front ? Col{ 0x38BDF8, 1 } : Col{ ink.rgb, .75f });
     }
     fillRect(s, g_ux[U_SET + 1] - 9, mid - 14, 1, 28, soft);
     if (g_splitX) fillRect(s, g_splitX, mid - 14, 1.5f, 28, { ink.rgb, .42f });
-    fillRect(s, g_ux[U_LEAVE] - 9, mid - 14, 1, 28, soft);
     for (int u = U_SET + 1; u < U_COUNT; u++) {
-        const float x = g_ux[u], ww = u == U_CLOCK ? g_clockW : UTIL;
-        if (u == hu) plate(x, ww);
-        if (u != U_CLOCK) { utilIcon(s, u, x + (UTIL - 18) / 2, mid - 9, ink); continue; }
+        const float x = g_ux[u], ww = utilW(u);
+        if (u == U_QUICK) { quickButton(s, x, mid, u == hu || panelOpen() == PN_QUICK, ink); continue; }
+        if (u == U_TRAY && g_lure) roundRect(s, x, top + 6, ww + TRAY * g_tray.size(), barH() - 12, 11, { 0x0A84FF, .45f });
+        if (u == hu || (u == U_TRAY && g_trayDrag && g_trayOut)) plate(x, ww);
+        if (u == U_TRAY) { const float a = x + ww / 2, q[] = { a - 5, mid + 2.5f, a, mid - 2.5f, a + 5, mid + 2.5f }; line(s, q, 3, false, 1.6f, ink); continue; }
         text(s, g_time, x, mid - 17, ww, ink, clockFont(true));
         text(s, g_date, x, mid + 1, ww, { ink.rgb, .78f }, clockFont(false));
         if (g_unread) circle(s, x + ww - 6, top + 11, 3.6f, 0, { 0x0A84FF, 1 });
@@ -841,19 +1121,20 @@ static void draw() {
     for (int i = 0; i < (int)g_tray.size(); i++) {
         const float x = g_trayX + i * TRAY;
         const Surf& pic = g_tray[i].img;
+        if (g_tray[i].id == g_trayDrag) continue;  // it is at the mouse
         if (i == ht) plate(x, TRAY);
-        glassPic(s, pic, (int)roundf((x + TRAY / 2) * S - pic.w / 2.f), (int)roundf(mid * S - pic.h / 2.f), g_inkDark);
+        glassPic(s, pic, (int)roundf((x + TRAY / 2) * S - pic.w / 2.f), (int)roundf(mid * S - pic.h / 2.f));
     }
-    if (g_hot >= 0 && ht < (int)g_tray.size() && g_drag < 0 && !g_menus && !panelOpen() && !peekOpen()) {  // name above it
+    if (g_hot >= 0 && ht < (int)g_tray.size() && !dragging() && !g_menus && !panelOpen() && !peekOpen()) {  // name above it
         const int i = g_hot - 1;
         const bool app = i >= 0 && i < (int)g_apps.size();
-        const wstr name = !g_say.empty() ? g_say : g_hot == 0 ? L"Start" : app ? g_apps[i].name : ht >= 0 ? g_tray[ht].tip : UNAME[hu];
-        const float cx = g_hot == 0 ? g_startX + g_startW / 2 : app ? g_apps[i].x + g_apps[i].w / 2 : ht >= 0 ? g_trayX + (ht + .5f) * TRAY : g_ux[hu] + (hu == U_CLOCK ? g_clockW : hu == U_SET ? g_setW : UTIL) / 2;
+        const wstr name = g_hot == 0 ? L"Start" : app ? g_apps[i].name : ht >= 0 ? g_tray[ht].tip : UNAME[hu];
+        const float cx = g_hot == 0 ? g_startX + g_startW / 2 : app ? g_apps[i].x + g_apps[i].w / 2 : ht >= 0 ? g_trayX + (ht + .5f) * TRAY : g_ux[hu] + (hu == U_SET ? g_setW : utilW(hu)) / 2;
         const float up = hu == U_SET ? base - b * g_setK : g_hot == 0 ? base - b * g_startK : app ? base - b * g_apps[i].k : top;
         TextOpt o; o.size = 12; o.weight = 600; o.align = AL_CENTER;
         const float tw = min(320.f, textSize(name, 300, o).cx / S + 24), tx = max(4.f, min((float)w / S - tw - 4, cx - tw / 2)), ty = max(2.f, min(top, up) - 34);
         softShadow(s, tx, ty + 1, tw, 26, 13, 5, .25f);
-        glassSheet(s, g_back, tx, ty, tw, 26, 13, g_inkDark, 1);
+        glassSheet(s, g_back, tx, ty, tw, 26, 13, false, 1);
         text(s, name, tx + 8, ty + 4.5f, tw - 16, { ink.rgb, 1 }, o);
     }
     present();
@@ -863,7 +1144,9 @@ static void anim() {
     const ULONGLONG now = GetTickCount64();
     const float dt = min(60.f, (float)(now - g_last)), to = g_mouse >= 0 && g_magnify && g_drag < 0 ? 1.f : 0.f, go = g_want ? 1.f : 0.f;
     g_last = now;
-    bool busy = g_amp != to || g_redraw;
+    const float bar = g_barTo ? 1.f : 0.f;
+    bool busy = g_amp != to || g_redraw || g_bar != bar;
+    g_bar = bar > g_bar ? min(bar, g_bar + dt / 120) : max(bar, g_bar - dt / 120);
     const bool slide = g_shown != go;
     g_redraw = false;
     g_amp = to > g_amp ? min(to, g_amp + dt / 130) : max(to, g_amp - dt / 130);
@@ -871,18 +1154,18 @@ static void anim() {
     if (!g_want && g_shown <= 0) gone();
     for (auto& a : g_apps) if (a.hop) { if (now - a.hop > 480 * (a.win.empty() ? 14 : 2)) { a.hop = 0; g_redraw = true; } busy = true; }
     if (busy) draw(); else if (slide && (g_want || g_shown > 0)) present();
-    if (!g_redraw && g_amp == to && g_shown == go && std::none_of(g_apps.begin(), g_apps.end(), [](const App& a) { return a.hop != 0; })) { KillTimer(g_dock, TD_ANIM); g_last = 0; }
+    if (!g_redraw && g_bar == bar && g_amp == to && g_shown == go && std::none_of(g_apps.begin(), g_apps.end(), [](const App& a) { return a.hop != 0; })) { KillTimer(g_dock, TD_ANIM); g_last = 0; }
 }
 
 // ================================================================ mouse
 static int hit(float x, float y) {
-    const float H = g_s.h / S, top = H - AIR - barH();
+    const float H = g_s.h / S, top = H - air() - barH();
     if (x < g_x0 || x >= g_x1 || y < top - unit() * (MAG - 1)) return -1;
-    if (x >= g_startX && x < g_startX + g_startW) return y >= H - AIR - PADB - unit() * g_startK - 4 ? 0 : -1;
-    if (x >= g_ux[U_SET] && x < g_ux[U_SET] + g_setW) return y >= H - AIR - PADB - unit() * g_setK - 4 ? (int)g_apps.size() + 1 + U_SET : -1;
-    for (int i = 0; i < (int)g_apps.size(); i++) if (x >= g_apps[i].x && x < g_apps[i].x + g_apps[i].w) return y >= H - AIR - PADB - unit() * g_apps[i].k - 4 ? i + 1 : -1;
+    if (x >= g_startX && x < g_startX + g_startW) return y >= H - air() - padB() - unit() * g_startK - 4 ? 0 : -1;
+    if (x >= g_ux[U_SET] && x < g_ux[U_SET] + g_setW) return y >= H - air() - padB() - unit() * g_setK - 4 ? (int)g_apps.size() + 1 + U_SET : -1;
+    for (int i = 0; i < (int)g_apps.size(); i++) if (x >= g_apps[i].x && x < g_apps[i].x + g_apps[i].w) return y >= H - air() - padB() - unit() * g_apps[i].k - 4 ? i + 1 : -1;
     if (y < top) return -1;
-    for (int u = U_SET + 1; u < U_COUNT; u++) if (x >= g_ux[u] && x < g_ux[u] + (u == U_CLOCK ? g_clockW : UTIL)) return (int)g_apps.size() + 1 + u;
+    for (int u = U_SET + 1; u < U_COUNT; u++) if (x >= g_ux[u] && x < g_ux[u] + utilW(u)) return (int)g_apps.size() + 1 + u;
     if (x >= g_trayX && x < g_trayX + TRAY * g_tray.size()) return (int)g_apps.size() + 1 + U_COUNT + (int)((x - g_trayX) / TRAY);
     return -1;
 }
@@ -900,7 +1183,7 @@ static int popup(const std::vector<MenuItem>& m, float x) {  // above the dock
     peekClose();
     g_menus++;
     quiet();
-    const int c = glassMenu(m, { g_mr.left + (int)(x * S), g_mr.bottom - (int)((barH() + AIR + 8) * S) }, MENU_ABOVE);
+    const int c = glassMenu(m, { g_mr.left + (int)(x * S), g_mr.bottom - (int)((barH() + air() + 8) * S) }, MENU_ABOVE);
     g_menus--;
     if (!g_dock) return 0;
     hold(true);  // until the mouse is found elsewhere
@@ -942,7 +1225,7 @@ struct Peek : Pane {
         draw();                        // without the name above the icon, which would show through
         if (auto f = SYS("dwmapi.dll", DwmFlush)) f();
         through = true;
-        if (!show(W, H, g_mr.left + (int)((mid - W / 2) * S), g_mr.bottom - (int)((barH() + AIR + 9 + H) * S), 18, false)) return false;
+        if (!show(W, H, g_mr.left + (int)((mid - W / 2) * S), g_mr.bottom - (int)((barH() + air() + 9 + H) * S), 18, false)) return false;
         pictures();
         return true;
     }
@@ -1017,13 +1300,13 @@ static void peekWatch(POINT p) {
     const ULONGLONG now = GetTickCount64();
     const int id = g_hot > 0 && g_hot <= (int)g_apps.size() && !g_apps[g_hot - 1].win.empty() ? g_apps[g_hot - 1].id : 0;
     if (id != on) { on = id; since = now; if (g_peekNot != id) g_peekNot = 0; }
-    if (g_drag >= 0 || g_menus || panelOpen() || !g_want) { peekClose(); return; }
+    if (dragging() || g_menus || panelOpen() || !g_want) { peekClose(); return; }
     if (!g_peek.wnd) { off = 0; if (id && id != g_peekNot && now - since >= 380) g_peek.open(id); return; }
     if (id && id != g_peek.app) { if (now - since >= 100) g_peek.open(id); return; }  // on to the next icon
     RECT r;
     GetWindowRect(g_peek.wnd, &r);
     InflateRect(&r, -(int)((PANE_EDGE - 6) * S), -(int)((PANE_EDGE - 6) * S));
-    r.bottom = g_mr.bottom - (LONG)((barH() + AIR - 4) * S);  // also the gap below it
+    r.bottom = g_mr.bottom - (LONG)((barH() + air() - 4) * S);  // also the gap below it
     if (id || PtInRect(&r, p)) off = 0; else if (!off) off = now; else if (now - off > 220) peekClose();
 }
 
@@ -1077,16 +1360,16 @@ static void appMenu(int i, bool onlyWindows) {
     }
 }
 static void leaveMenu(float x, bool all) {
-    enum { X_LEAVE = 1, X_CLOSE, X_SET, X_STAY, X_TASKS, X_BIG, X_BOOT, X_SIZE = 100, X_SCREEN = 200 };
-    static const struct { const wchar_t* name; int size; } SIZES[] = { { L"Small", 30 }, { L"Medium", 42 }, { L"Large", 52 }, { L"Extra Large", 64 } };
+    enum { X_LEAVE = 1, X_CLOSE, X_SET, X_TASKS, X_BIG, X_BOOT, X_MODE = 50, X_SIZE = 100, X_SCREEN = 200 };
+    static const struct { const wchar_t* name; int size; } SIZES[] = { { L"Extra Small", 24 }, { L"Small", 30 }, { L"Medium", 42 }, { L"Large", 52 }, { L"Extra Large", 64 } };
     std::vector<MenuItem> m;
     std::vector<HMONITOR> mon;
     const bool boot = all && startupOn();
     if (all) {
-        MenuItem size = { 0, L"Icon Size" }, on = { 0, L"Screens" };
+        MenuItem size = { 0, g_autoHide || !g_wide ? L"Dock Size" : L"Full Bar Size" }, on = { 0, L"Screens" };
         int best = 0;
-        for (int i = 1; i < 4; i++) if (abs(SIZES[i].size - g_size) < abs(SIZES[best].size - g_size)) best = i;
-        for (int i = 0; i < 4; i++) size.sub.push_back({ X_SIZE + i, SIZES[i].name, L"", false, i == best });
+        for (int i = 1; i < 5; i++) if (abs(SIZES[i].size - g_size) < abs(SIZES[best].size - g_size)) best = i;
+        for (int i = 0; i < 5; i++) size.sub.push_back({ X_SIZE + i, SIZES[i].name, L"", false, i == best });
         EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM l) -> BOOL { ((std::vector<HMONITOR>*)l)->push_back(m); return TRUE; }, (LPARAM)&mon);
         std::sort(mon.begin(), mon.end(), [](HMONITOR a, HMONITOR b) { return screenBit(a) < screenBit(b); });
         for (size_t i = 0; i < mon.size() && i < 16; i++) {
@@ -1099,25 +1382,24 @@ static void leaveMenu(float x, bool all) {
         m = { { X_SET, L"Settings..." }, {} };
         if (on.sub.size() > 3) m.push_back(on); else m.insert(m.end(), on.sub.begin(), on.sub.end());
         if (!on.sub.empty()) m.push_back({});
-        m.push_back({ X_STAY, L"Pin Dock", L"", false, !g_autoHide });
-        m.push_back({ X_BIG, L"Magnify Icons", L"", false, g_magnify });
+        MenuItem mode = { 0, L"Dock Style" };
+        for (int i = 0; i < 3; i++) mode.sub.push_back({ X_MODE + i, dockModeName(i), L"", false, i == (g_autoHide ? 0 : g_wide ? 2 : 1) });
+        m.push_back(mode);
+        m.push_back({ X_BIG, L"Enlarge Icons", L"", false, g_magnify });
         m.push_back(size);
         m.push_back({ X_BOOT, L"Start with Windows", L"", false, boot });
         m.push_back({ X_TASKS, L"Task Manager" });
-        m.push_back({});
-    }
-    m.push_back({ X_LEAVE, L"Back to Windows Desktop" });
-    m.push_back({ X_CLOSE, L"Close Portable Desktop" });
+    } else m = { { X_LEAVE, L"Back to Windows Desktop" }, { X_CLOSE, L"Close Portable Desktop" } };  // from the dock these are in the control center
     const int c = popup(m, x);
     if (c >= X_SCREEN && c - X_SCREEN < (int)mon.size()) { PostMessageW(g_main, WM_APP_DOCK, DK_SCREENS, g_screens ^ screenBit(mon[c - X_SCREEN])); return; }
-    if (c >= X_SIZE && c < X_SIZE + 4) { PostMessageW(g_main, WM_APP_DOCK, DK_SIZE, SIZES[c - X_SIZE].size); return; }
+    if (c >= X_MODE && c < X_MODE + 3) { PostMessageW(g_main, WM_APP_DOCK, DK_PIN, 1 + c - X_MODE); return; }
+    if (c >= X_SIZE && c < X_SIZE + 5) { PostMessageW(g_main, WM_APP_DOCK, DK_SIZE, SIZES[c - X_SIZE].size); return; }
     switch (c) {
     case X_BIG: PostMessageW(g_main, WM_APP_DOCK, DK_MAGNIFY, 0); break;
     case X_BOOT: startupSet(!boot); break;
     case X_LEAVE: PostMessageW(g_main, WM_APP_DOCK, DK_LEAVE, 0); break;
     case X_CLOSE: PostMessageW(g_main, WM_APP_DOCK, DK_CLOSE, 0); break;
-    case X_SET: settings(false); break;
-    case X_STAY: PostMessageW(g_main, WM_APP_DOCK, DK_PIN, 0); break;
+    case X_SET: settings(); break;
     case X_TASKS: deskOpen(L"taskmgr.exe", 0); break;
     }
 }
@@ -1125,11 +1407,11 @@ static void leaveMenu(float x, bool all) {
 static void panel(int which, float x) {
     peekClose();
     if (!panelOpen()) quiet();
-    panelToggle(which, { g_mr.left + (int)(x * S), g_mr.bottom - (int)((barH() + AIR + 8) * S) });
+    panelToggle(which, { g_mr.left + (int)(x * S), g_mr.bottom - (int)((barH() + air() + 8) * S) });
     if (g_dock) hold(true);
 }
 static RECT onScreen(float x, float w) {
-    const LONG mid = g_mr.bottom - (LONG)((AIR + barH() / 2) * S), l = g_mr.left + (LONG)(x * S), r = (LONG)(12 * S);
+    const LONG mid = g_mr.bottom - (LONG)((air() + barH() / 2) * S), l = g_mr.left + (LONG)(x * S), r = (LONG)(12 * S);
     return { l, mid - r, l + (LONG)(w * S), mid + r };
 }
 static bool trayTap(int i, int button) {
@@ -1139,10 +1421,26 @@ static bool trayTap(int i, int button) {
     trayClick(g_tray[i].id, button);
     return true;
 }
+static const TrayItem* trayOf(int id) { for (auto& t : g_tray) if (t.id == id) return &t; return 0; }
+static void trayDrop(bool move) {  // the drag is over
+    const int id = g_trayDrag;
+    if (!id) return;
+    g_trayDrag = 0;
+    glassCarry(0, {});
+    if (move && g_trayOut) trayMove(id, false);
+    g_trayOut = false;
+    animate();
+}
+bool dockTrayOver(POINT p, bool show) {
+    const bool in = g_dock && PtInRect(&g_mr, p) && p.y >= g_mr.bottom - (barH() + air()) * S;
+    if (g_lure != (in && show)) { g_lure = in && show; if (g_dock) { g_redraw = true; animate(); } }
+    return in;
+}
 static void readTray() {
+    g_rev++;
     for (auto& t : g_tray) t.img.release();
     g_tray.clear();
-    for (auto& t : trayItems((int)roundf(18 * S))) if (t.front) g_tray.push_back(t); else t.img.release();
+    for (auto& t : trayItems((int)roundf(16 * S))) if (t.front) g_tray.push_back(t); else t.img.release();
     if (g_hot > (int)g_apps.size() + U_COUNT) g_hot = -1;
     draw();
     trayPlace(0, onScreen(g_ux[U_TRAY], UTIL));
@@ -1163,11 +1461,10 @@ static void click(int i) {
     }
     if (trayTap(i, TR_LEFT)) return;
     switch (i - 1 - (int)g_apps.size()) {
-    case U_SET: panelClose(); settings(true); break;
+    case U_SET: panelClose(); settings(); break;
     case U_TRAY: panel(PN_TRAY, g_ux[U_TRAY] + UTIL / 2); break;
-    case U_QUICK: panel(PN_QUICK, g_ux[U_QUICK] + UTIL / 2); break;
+    case U_QUICK: panel(PN_QUICK, g_ux[U_QUICK] + utilW(U_QUICK) / 2); break;
     case U_CLOCK: panel(PN_CLOCK, g_ux[U_CLOCK] + g_clockW / 2); break;
-    case U_LEAVE: leaveMenu(g_ux[U_LEAVE] + UTIL / 2, false); break;
     }
 }
 
@@ -1218,7 +1515,7 @@ static LRESULT CALLBACK dockProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_ICON: {
         DeskIcon* r = (DeskIcon*)l;
         const int small = (int)roundf(g_size * S), big = (int)roundf(g_size * MAG * S);
-        for (auto& a : g_apps) if (a.id == r->id && (r->size == small || r->size == big)) { Surf& t = r->size == small ? a.small : a.big; t.release(); t = r->img; r->img = Surf(); draw(); break; }
+        for (auto& a : g_apps) if (a.id == r->id && (r->size == small || r->size == big)) { Surf& t = r->size == small ? a.small : a.big; t.release(); t = r->img; r->img = Surf(); glassEdge(t); g_rev++; draw(); break; }
         r->img.release();
         delete r;
         return 0;
@@ -1230,6 +1527,19 @@ static LRESULT CALLBACK dockProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_menus) return 0;
         const float x = GET_X_LPARAM(l) / S, y = GET_Y_LPARAM(l) / S;
         if (g_down > 0 && g_down <= (int)g_apps.size() && g_apps[g_down - 1].pinned && g_drag < 0 && fabsf(x - g_downX) > 8) { g_drag = g_down - 1; g_hot = -1; }
+        const int tr = g_down - 1 - (int)g_apps.size() - U_COUNT;
+        if (!g_trayDrag && tr >= 0 && tr < (int)g_tray.size() && fabsf(x - g_downX) + fabsf(y - g_downY) > 8) { g_trayDrag = g_tray[tr].id; g_hot = -1; g_mouse = -1; }
+        if (g_trayDrag) {  // to the arrow, or up out of the dock: hidden from now on
+            const TrayItem* it = trayOf(g_trayDrag);
+            if (!it) { trayDrop(false); g_down = -1; return 0; }
+            POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+            ClientToScreen(h, &p);
+            g_trayOut = p.y < g_mr.bottom - (barH() + air() + 4) * S || (x >= g_ux[U_TRAY] && x < g_ux[U_TRAY] + UTIL);
+            glassCarry(&it->img, p);
+            g_redraw = true;
+            animate();
+            return 0;
+        }
         if (g_drag >= 0) {
             g_mouse = x;
             for (int i = 0; i < (int)g_apps.size() && g_apps[i].pinned; i++) if (i != g_drag && fabsf(x - g_apps[i].mid) < unit() * .4f) { App a = g_apps[g_drag]; g_apps.erase(g_apps.begin() + g_drag); g_apps.insert(g_apps.begin() + i, a); g_drag = i; break; }
@@ -1241,37 +1551,24 @@ static LRESULT CALLBACK dockProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g_hot = hit(x, y);
         g_mouse = g_hot >= 0 && g_hot <= (int)g_apps.size() + 1 + U_SET ? x : -1;
         if (g_mouse < 0 && g_amp > 0) g_mouse = -1;
-        if (was != g_hot) g_say.clear();
         if (was != g_hot || mw != g_mouse) animate();
         return 0;
     }
-    case WM_MOUSEWHEEL: {  // over the control center: the brightness of this screen
-        static int part;
-        if (g_hot != (int)g_apps.size() + 1 + U_QUICK || g_menus) return 0;
-        part += GET_WHEEL_DELTA_WPARAM(w);
-        const int steps = part / 40;  // three to a notch; touchpads send less at a time
-        part -= steps * 40;
-        if (!steps) return 0;
-        const int v = panelLight(steps * 2);
-        g_say = v < 0 ? L"This screen does not allow changing its brightness" : L"Brightness " + std::to_wstring(v) + L"%";
-        SetTimer(h, TD_SAY, 1500, 0);
-        animate();
-        return 0;
-    }
-    case WM_MOUSELEAVE: if (g_drag < 0) { g_hot = -1; g_mouse = -1; animate(); } return 0;
+    case WM_MOUSELEAVE: if (!dragging()) { g_hot = -1; g_mouse = -1; animate(); } return 0;
     case WM_LBUTTONDOWN:
         g_down = hit(GET_X_LPARAM(l) / S, GET_Y_LPARAM(l) / S);
         { const int u = g_down - 1 - (int)g_apps.size(), o = panelOpen(); if (o && o != (g_down == 0 ? PN_START : u == U_QUICK ? PN_QUICK : u == U_CLOCK ? PN_CLOCK : u == U_TRAY ? PN_TRAY : PN_NONE)) panelClose(); }
-        g_downX = GET_X_LPARAM(l) / S; SetCapture(h); return 0;
+        g_downX = GET_X_LPARAM(l) / S; g_downY = GET_Y_LPARAM(l) / S; SetCapture(h); return 0;
     case WM_LBUTTONUP: {
         const int d = g_down, drag = g_drag;
         g_down = g_drag = -1;
+        if (g_trayDrag) { trayDrop(true); ReleaseCapture(); return 0; }
         ReleaseCapture();
         if (drag >= 0) { savePins(); g_mouse = -1; animate(); }
         else if (d >= 0 && d == hit(GET_X_LPARAM(l) / S, GET_Y_LPARAM(l) / S)) click(d);
         return 0;
     }
-    case WM_CAPTURECHANGED: if (g_drag >= 0) { g_drag = -1; g_mouse = -1; animate(); } g_down = -1; return 0;
+    case WM_CAPTURECHANGED: trayDrop(false); if (g_drag >= 0) { g_drag = -1; g_mouse = -1; animate(); } g_down = -1; return 0;
     case WM_MBUTTONUP: { int i = hit(GET_X_LPARAM(l) / S, GET_Y_LPARAM(l) / S); if (i > 0 && i <= (int)g_apps.size()) launch(g_apps[i - 1]); else if (i > 0) trayTap(i, TR_MIDDLE); return 0; }
     case WM_RBUTTONUP: {
         const float x = GET_X_LPARAM(l) / S;
@@ -1290,7 +1587,7 @@ static LRESULT CALLBACK dockProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_TIMER:
         if (w == TD_ANIM) anim();
         if (w == TD_WATCH) watch();
-        if (w == TD_SAY) { KillTimer(h, TD_SAY); g_say.clear(); animate(); }
+        if (w == TD_BAR) barFollow();
         if (w == TD_TRAY) { KillTimer(h, TD_TRAY); readTray(); }
         if (w == TD_SCAN) { KillTimer(h, TD_SCAN); scan(); checkFront(); }
         if (w == TD_TICK) {
@@ -1307,7 +1604,7 @@ static LRESULT CALLBACK dockProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 // ================================================================ on and off
-void dockInit(const wstr& dir) { g_dir = dir; repair(dir); }
+void dockInit(const wstr& dir) { g_dir = dir; repair(dir); trayInit(dir); }
 
 static void place() {
     MONITORINFO mi = { sizeof mi };
@@ -1330,8 +1627,8 @@ void dockEnter(HWND desktop, HMONITOR on) {
     if (!g_dock) return;
     startGuard();
     g_raised = g_hidden = g_taken = g_want = g_held = g_snap = false;
-    g_shown = 0; g_menus = 0;
-    g_front = g_full = 0; g_hot = g_down = g_drag = -1; g_mouse = -1; g_amp = 0; g_last = 0;
+    g_shown = 0; g_menus = 0; g_barTo = g_over = false; g_bar = 0;
+    g_front = g_full = 0; g_hot = g_down = g_drag = -1; g_mouse = -1; g_amp = 0; g_last = 0; g_trayDrag = 0; g_trayOut = g_lure = false;
     loadPins();
     for (auto& a : g_apps) askIcons(a);
     tellTime();
@@ -1354,6 +1651,7 @@ void dockLeave() {
     peekClose();
     panelClose();
     islandClose();
+    dropSides();
     if (g_hookFront) UnhookWinEvent(g_hookFront);
     if (g_hookShow) UnhookWinEvent(g_hookShow);
     g_hookFront = g_hookShow = 0;
@@ -1367,36 +1665,54 @@ void dockLeave() {
     dockEmergency();
     for (size_t i = g_apps.size(); i--;) { freeApp(g_apps[i]); g_apps[i].win.clear(); if (!g_apps[i].pinned) g_apps.erase(g_apps.begin() + i); }
     g_wins.clear();
-    g_back.release();
+    g_back.release(); g_seen.release(); g_sheet.release();
     if (g_bmp) DeleteObject(g_bmp);
     if (g_dc) DeleteDC(g_dc);
     g_bmp = 0; g_dc = 0; g_s = Surf();
 }
-void dockLook(int size, bool magnify, bool hide, uint32_t screens) {
-    if (size == g_size && magnify == g_magnify && hide == g_autoHide && screens == g_screens) return;
-    const bool icons = size != g_size || magnify != g_magnify;
-    g_size = size; g_magnify = magnify; g_autoHide = hide; g_screens = screens;
+void dockLook(int size, bool magnify, bool hide, bool bar, uint32_t screens) {
+    if (size == g_sized && size == g_size && magnify == g_magnify && hide == g_autoHide && bar == g_wide && screens == g_screens) return;
+    const bool icons = size != g_sized || magnify != g_magnify;
+    g_size = g_sized = size; g_magnify = magnify; g_autoHide = hide; g_wide = bar; g_screens = screens;
     if (!g_dock) return;
     peekClose();
-    if (g_mon != g_home && (icons || !ours(g_mon))) { moveTo(g_home); g_want = true; g_shown = 1; toTop(SWP_SHOWWINDOW); }  // its background can only be read while it is away
-    if (icons) { g_snap = false; g_back.release(); for (auto& a : g_apps) { freeApp(a); askIcons(a); } }
+    dropSides();                       // made again below, as they have to be now
+    if (g_mon != g_home && ((icons && g_autoHide) || !ours(g_mon))) { moveTo(g_home); g_want = true; g_shown = 1; toTop(SWP_SHOWWINDOW); }  // its background can only be read while it is away
+    if (icons || !g_autoHide) { g_snap = false; g_back.release(); }
+    if (icons) for (auto& a : g_apps) askIcons(a);  // the old pictures stay until the new ones are there
     if (g_taken) hideTaskbar();
+    if (g_barTo) shine();
     draw();
     decide();
+    sides(true);
+}
+void dockTry(int size) {
+    if (!g_dock || size == g_size) return;
+    g_size = size;
+    g_back.release();
+    if (g_barTo) shine();
+    draw();
+    for (Side* o : g_sides) o->back.release();
+    sides(false);
 }
 void dockMoved() {
     if (!g_dock) return;
     peekClose();
     islandClose();                     // made again in the new size
+    dropSides();
     g_mon = g_home = MonitorFromWindow(g_main, MONITOR_DEFAULTTOPRIMARY);
     place();
     for (auto& a : g_apps) { freeApp(a); askIcons(a); }
     if (g_taken) hideTaskbar();
     readTray();
     decide();
+    sides(true);
     panelWarm(g_mon);
 }
-void dockRepaint() { if (g_dock && !g_snap) { g_back.release(); draw(); } }
+void dockRepaint() {
+    if (g_dock && !g_snap) { g_back.release(); draw(); }
+    for (Side* o : g_sides) with(*o, [] { g_back.release(); draw(); });
+}
 static bool pinned() {  // the last pin is new
     size_t at = 0;
     while (at < g_apps.size() && g_apps[at].pinned) at++;

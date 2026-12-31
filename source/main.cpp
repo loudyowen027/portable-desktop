@@ -71,7 +71,7 @@ struct Config {
     int seconds = 0, h24 = 1, date = 1;
     int notif = 1, corner = 3, duration = 8, maxVisible = 3;
     int startFs = 0, autohide = 1, awake = 1;
-    int desk = 1, dockSize = 42, magnify = 1, dockHide = 1, dockAll = 0, dockScreens = 0, isle = 3, isleCorner = 3, iconSize = 1;  // isle = ISLE_... for the clock in the corner while the dock is away; desk = full screen is a desktop with a dock; iconSize 0..2
+    int desk = 1, dockSize = 42, dockPin = 0, magnify = 1, dockHide = 1, dockBar = 1, dockAll = 0, dockScreens = 0, dockHome = 0, isle = 3, isleCorner = 3, iconSize = 1, winKey = 1;  // isle = ISLE_... for the clock in the corner while the dock is away; desk = full screen is a desktop with a dock; iconSize 0..2
     int volume = 70, focusMin = 25, breakMin = 5, longMin = 15;  // timer and alarm sound in percent; focus timer in minutes
 };
 static Config C;
@@ -85,7 +85,7 @@ static const IntKey INTS[] = {
     { "date", &Config::date, 0, 1 }, { "notifications", &Config::notif, 0, 1 }, { "corner", &Config::corner, 0, 3 },
     { "duration", &Config::duration, 0, 3600 }, { "max_visible", &Config::maxVisible, 1, 5 }, { "start_fullscreen", &Config::startFs, 0, 1 },
     { "autohide", &Config::autohide, 0, 1 }, { "keep_awake", &Config::awake, 0, 1 },
-    { "desktop_mode", &Config::desk, 0, 1 }, { "dock_size", &Config::dockSize, 30, 64 }, { "dock_magnify", &Config::magnify, 0, 1 }, { "dock_autohide", &Config::dockHide, 0, 1 }, { "dock_all_screens", &Config::dockAll, 0, 1 }, { "dock_screens", &Config::dockScreens, 0, 0xFFFF }, { "corner_clock", &Config::isle, 0, 3 }, { "corner_clock_place", &Config::isleCorner, 0, 3 }, { "icon_size", &Config::iconSize, 0, 2 },
+    { "desktop_mode", &Config::desk, 0, 1 }, { "dock_size", &Config::dockSize, 24, 72 }, { "dock_size_pinned", &Config::dockPin, 0, 72 }, { "dock_magnify", &Config::magnify, 0, 1 }, { "dock_autohide", &Config::dockHide, 0, 1 }, { "dock_bar", &Config::dockBar, 0, 1 }, { "dock_all_screens", &Config::dockAll, 0, 1 }, { "dock_screens", &Config::dockScreens, 0, 0xFFFF }, { "dock_home", &Config::dockHome, 0, 0xFFFF }, { "corner_clock", &Config::isle, 0, 3 }, { "corner_clock_place", &Config::isleCorner, 0, 3 }, { "icon_size", &Config::iconSize, 0, 2 }, { "win_key", &Config::winKey, 0, 1 },
     { "base_theme", &Config::base, 0, 2 }, { "cover_dim", &Config::coverDim, 0, 85 }, { "cover_blur", &Config::coverBlur, 0, 24 },
     { "media_player", &Config::media, 0, 2 }, { "media_position", &Config::mediaPos, 0, 8 }, { "media_size", &Config::mediaSize, 70, 300 },
     { "visualizer", &Config::vis, 0, 2 }, { "visualizer_height", &Config::visHeight, 10, 70 },
@@ -191,6 +191,7 @@ static void loadConfig() {
         rest.push_back({ k, v });
     }
     if (C.dockAll) { C.dockAll = 0; C.dockScreens = 0xFFFF; }  // before 3.5 it was all screens or one
+    C.dockPin = C.dockPin ? max(24, C.dockPin) : C.dockSize;  // before 3.8.4 there was one size
     toolLengths(C.focusMin, C.breakMin, C.longMin);
     for (auto& r : rest) toolsLoad(r.first, r.second);
     if (C.wallpaper.compare(0, old.size() + 1, old + L"\\") == 0) {
@@ -227,6 +228,10 @@ enum { TM_CLOCK = 1, TM_IDLE, TM_ANIM, TM_EXPIRE, TM_TRAY, TM_NOTIF, TM_NOTE, TM
 static HWND W;
 static int cw, ch;  // client size, device pixels
 static bool g_fs, g_idle, g_drawer, g_sizing;
+static HWND g_sw;             // desktop mode: the settings are a window of their own, on the screen where they were asked, over the apps there
+static int g_swW, g_swH;      // its size, device pixels
+static bool inside() { return g_drawer && !g_sw; }  // the settings are open in the main window
+static void swDirty();
 static bool g_desk;  // full screen as a desktop: behind all apps, with the dock
 static bool g_boot;  // starts with Windows
 static WINDOWPLACEMENT g_wp = { sizeof g_wp };
@@ -243,7 +248,7 @@ static void invalidate(float x, float y, float w, float h) {
     RECT r = { (int)floorf(x * S) - 1, (int)floorf(y * S) - 1, (int)ceilf((x + w) * S) + 1, (int)ceilf((y + h) * S) + 1 };
     InvalidateRect(W, &r, FALSE);
 }
-static void invalidateAll() { InvalidateRect(W, 0, FALSE); }
+static void invalidateAll() { InvalidateRect(W, 0, FALSE); if (g_sw) swDirty(); }
 static void startAnim() { if (!g_lastTick) { g_lastTick = GetTickCount64(); SetTimer(W, TM_ANIM, USER_TIMER_MINIMUM, 0); } }
 
 // ================================================================ wallpaper
@@ -460,7 +465,7 @@ static int64_t g_seek = -1;  // position while the time slider is dragged
 
 static bool watching() { return C.media || C.theme == COVER || C.vis || g_desk; }  // the control center of the desktop mode has a player too
 static bool g_noRoom;  // the buttons of a tool fill the window: the player waits until there is room again
-static bool playerWanted() { return g_media.active && !g_noRoom && (C.media == MP_ALWAYS || (C.media == MP_AUTO && (!g_idle || g_drawer || g_seek >= 0))); }
+static bool playerWanted() { return g_media.active && !g_noRoom && (C.media == MP_ALWAYS || (C.media == MP_AUTO && (!g_idle || inside() || g_seek >= 0))); }
 static void invalidatePlayer() { if (P.img.p) invalidate(P.x - PM, P.y - PM, P.w + PM * 2, P.h + PM * 2); }
 
 static void cardBase(Surf& img, float w, float h) {
@@ -813,6 +818,11 @@ static bool g_dragging, g_import;   // g_import = the drawer shows the list of t
 static float g_mx, g_my, g_ox, g_oy;  // mouse while dragging; where in the cell it was picked up
 static HWND g_edit;                 // box for a new name, only while open
 static std::vector<DeskItem>& items() { return g_pages[g_page].items; }
+static bool g_band;                 // a box is drawn around shortcuts to select them
+static float g_bx, g_by;            // where that box began; its other corner is g_mx, g_my
+static bool g_pickUp;               // the mouse went down on one of several selected: only that one stays when it does not move
+static Box bandBox() { return { min(g_bx, g_mx), min(g_by, g_my), fabsf(g_mx - g_bx), fabsf(g_my - g_by) }; }
+static int picked() { int n = 0; for (auto& i : items()) n += i.on; return n; }
 
 static int gridCols() { return max(1, (int)((vw() - 2 * IX) / IW)); }
 static int gridRows() { return max(1, (int)((vh() - IY - STRIP) / IH)); }
@@ -878,22 +888,30 @@ static void itemPicture(DeskItem& i) {
 }
 static void redrawItems() { for (auto& i : items()) i.img.release(); }  // the colours changed
 
+static void drawBand(Surf& s) {
+    if (!g_band) return;
+    const Box b = bandBox();
+    if (b.w >= 1 || b.h >= 1) roundRect(s, b.x, b.y, max(1.f, b.w), max(1.f, b.h), min(4.f, min(b.w, b.h) / 2), { 0x0A84FF, .2f }, { 0x4DA6FF, .9f });
+}
 static void drawDesk(Surf& s) {
     if (g_view) return;
     auto& v = items();
     for (int k = 0; k < (int)v.size(); k++) {
-        if (v[k].sc < 0 || (g_dragging && k == g_dragIt)) continue;
+        if (v[k].sc < 0 || (g_dragging && v[k].on)) continue;
         Box b = cellBox(v[k].sc, v[k].sr);
         if ((b.x + b.w + 10) * S < s.cx0 || (b.x - 10) * S > s.cx1 || (b.y + b.h + 10) * S < s.cy0 || (b.y - 10) * S > s.cy1) continue;
         itemPicture(v[k]);
-        if (k == g_sel || k == g_hoverIt) roundRect(s, b.x + 2, b.y + 1, b.w - 4, b.h - 2, 10, { T().hover.rgb, T().hover.a * (k == g_sel ? 1.5f : .8f) }, k == g_sel ? T().border : Col{ 0, 0 });
+        if (v[k].on || k == g_hoverIt) roundRect(s, b.x + 2, b.y + 1, b.w - 4, b.h - 2, 10, { T().hover.rgb, T().hover.a * (v[k].on ? 1.5f : .8f) }, v[k].on ? T().border : Col{ 0, 0 });
         blit(s, v[k].img, (int)roundf((b.x - 10) * S), (int)roundf((b.y - 10) * S), 1);
     }
 }
 static void drawDragged(Surf& s) {
     if (!g_dragging || g_dragIt < 0) return;
-    itemPicture(items()[g_dragIt]);
-    blit(s, items()[g_dragIt].img, (int)roundf((g_mx - g_ox - 10) * S), (int)roundf((g_my - g_oy - 10) * S), .8f);
+    const DeskItem& a = items()[g_dragIt];
+    for (auto& i : items()) if (i.on && i.sc >= 0) {
+        itemPicture(i);
+        blit(s, i.img, (int)roundf((g_mx - g_ox - 10 + (i.sc - a.sc) * IW) * S), (int)roundf((g_my - g_oy - 10 + (i.sr - a.sr) * IH) * S), .8f);
+    }
 }
 
 // Tabs: one for every desktop and a plus at the end.
@@ -925,6 +943,11 @@ static void invalidateItem(int k) {
     Box b = cellBox(items()[k].sc, items()[k].sr);
     invalidate(b.x - 10, b.y - 10, b.w + 20, b.h + 20);
 }
+static void pick(int k) {  // only this one is selected, -1 = none
+    g_sel = k;
+    for (int i = 0; i < (int)items().size(); i++) if (items()[i].on != (i == k)) { items()[i].on = i == k; invalidateItem(i); }
+}
+static void pickAll() { for (auto& i : items()) i.on = i.sc >= 0; if (g_sel < 0 && !items().empty()) g_sel = 0; invalidateAll(); }
 
 static void drawPages(Surf& s) {
     float a = g_dragging ? 1 : g_bar;
@@ -951,7 +974,7 @@ static void animTick() {
     float dt = (float)(now - g_lastTick);
     g_lastTick = now;
     bool busy = false;
-    float want = g_idle && !g_drawer && C.autohide ? 0.f : 1.f, pl = playerWanted() ? 1.f : 0.f;
+    float want = g_idle && !inside() && C.autohide ? 0.f : 1.f, pl = playerWanted() ? 1.f : 0.f;
     if (g_bar != want) {
         float step = dt / 220;
         g_bar = want > g_bar ? min(want, g_bar + step) : max(want, g_bar - step);
@@ -1071,8 +1094,8 @@ static void drawBar(Surf& s) {
 
 // ================================================================ settings drawer
 enum Kind { K_LABEL, K_VALUE, K_SELECT, K_SLIDER, K_COLOR, K_SWATCH, K_POS, K_CORNER, K_SEGBOX, K_SEG, K_TOGGLE, K_BUTTON, K_GHOST, K_PILL, K_DETAIL, K_PANEL, K_RULE, K_SECT };
-enum Id { I_NONE, I_SCREEN, I_DPIN, I_DMAG, I_DSIZE, I_ISLE, I_ISLEAT, I_FONT, I_SIZE, I_COLOR, I_SWATCH, I_POS, I_24H, I_SEC, I_DATE, I_THEME, I_PICK, I_FIT, I_DIM, I_BLUR, I_NOTIF, I_CORNER, I_DUR, I_MAX, I_REAL, I_LAST, I_MOCK, I_FS, I_HIDE, I_AWAKE, I_RESET, I_UPDATE, I_CLOSE, I_CDIM, I_CBLUR, I_MEDIA, I_MPOS, I_MSIZE, I_VIS, I_VISH, I_VOL, I_FOCUS, I_BREAK, I_LONG, I_IMPORT, I_ADDFILE, I_NEWDESK, I_IMPITEM, I_IMPALL, I_IMPGO, I_DESK, I_BOOT, I_GO, I_SECT };
-enum { S_BACK, S_CLOCK, S_MEDIA, S_NOTIF, S_TOOLS, S_LINKS, S_DESK, S_DOCK };  // the parts of the settings; one is open at a time
+enum Id { I_NONE, I_WIN, I_SCREEN, I_DPIN, I_DMAG, I_DSIZE, I_PSIZE, I_ISLE, I_ISLEAT, I_FONT, I_SIZE, I_COLOR, I_SWATCH, I_POS, I_24H, I_SEC, I_DATE, I_THEME, I_PICK, I_FIT, I_DIM, I_BLUR, I_NOTIF, I_CORNER, I_DUR, I_MAX, I_REAL, I_LAST, I_MOCK, I_FS, I_HIDE, I_AWAKE, I_RESET, I_UPDATE, I_CLOSE, I_CDIM, I_CBLUR, I_MEDIA, I_MPOS, I_MSIZE, I_VIS, I_VISH, I_VOL, I_FOCUS, I_BREAK, I_LONG, I_IMPORT, I_ADDFILE, I_NEWDESK, I_IMPITEM, I_IMPALL, I_IMPGO, I_DESK, I_BOOT, I_GO, I_SECT };
+enum { S_BACK, S_CLOCK, S_MEDIA, S_NOTIF, S_TOOLS, S_LINKS, S_DESK, S_DOCK, S_SCREENS };  // the parts of the settings; one is open at a time
 struct Item { Kind kind; float x, y, w, h; int id, arg; wstr text; bool on; int v, lo, hi; };
 static std::vector<Item> g_items;
 static float g_scroll, g_contentH;
@@ -1083,9 +1106,9 @@ static HWND g_list;
 struct Found { wstr file, name; bool on; };
 static std::vector<Found> g_found;  // things on the Windows desktop, while the list is open
 
-static const int DOCKSIZE[] = { 30, 42, 52, 64 };  // as in the menu of the dock
-static float dW() { return min(350.f, vw() - 24); }
-static float dX() { return vw() - 12 - dW(); }
+static float dH() { return g_sw ? g_swH / S : vh(); }  // height of what the settings lie in
+static float dW() { return g_sw ? 350.f : min(350.f, vw() - 24); }
+static float dX() { return g_sw ? 12.f : vw() - 12 - dW(); }
 static const float HEAD = 58;
 
 static void buildItems() {
@@ -1150,8 +1173,31 @@ static void buildItems() {
         const HMONITOR home = MonitorFromWindow(W, MONITOR_DEFAULTTONEAREST);
         int used = 0;
         for (HMONITOR m : mon) used += m == home || (C.dockScreens & screenBit(m));
-        if (part(S_DOCK, L"Dock and Screens", std::to_wstring(used) + (used == 1 ? L" screen" : L" screens"))) {
-            if (mon.size() > 1) {  // a small map of them, as they stand
+        if (part(S_DOCK, L"Dock", dockModeName(dockMode()))) {
+            seg({ dockModeName(0), dockModeName(1), dockModeName(2) }, I_DPIN, dockMode(), x, y, w, 30); y += 38 + 8;
+            detail(C.dockHide ? L"Makes way for your apps. Push the mouse against the bottom edge of the screen to bring it back." : C.dockBar ? L"Always in view, as a sheet of glass across the screen. Your apps end above it, so nothing is covered." : L"Always in view, and keeps its rounded shape. Your apps get the whole screen, and the dock lies on top of them.", x, w); y += 14;
+            if (C.dockHide || !C.dockBar) slider(L"Size of the Dock", I_DSIZE, C.dockSize, 24, 72, L"px", x, w);
+            else slider(L"Size of the Full Bar", I_PSIZE, C.dockPin, 24, 72, L"px", x, w);
+            y += 2;
+            toggle(L"Enlarge Icons Under the Mouse", I_DMAG, C.magnify, 8);
+            toggle(L"Windows Key Opens This Start", I_WIN, C.winKey, C.dockHide ? 14.f : 8.f);
+            if (!C.dockHide) {  // a pinned dock has the time in view already
+                const bool on = (C.isle & ISLE_ALERTS) != 0;
+                add(K_TOGGLE, x, y, w, 19, I_ISLE, C.isle ^ ISLE_ALERTS, L"Show New Alerts in a Corner", on); y += on ? 27 : 19;
+            } else {
+                add(K_LABEL, x, y, w, 17, 0, 0, L"In the Corner While the Dock Is Hidden"); y += 23;
+                seg({ L"Nothing", L"Clock", L"Alerts", L"Both" }, I_ISLE, C.isle, x, y, w, 26); y += C.isle ? 42 : 34;
+            }
+            if (C.dockHide ? C.isle != 0 : (C.isle & ISLE_ALERTS) != 0) {
+                static const wchar_t* CN[] = { L"Top Left", L"Top Right", L"Bottom Left", L"Bottom Right" };
+                for (int i = 0; i < 4; i++) add(K_CORNER, x + (i % 2) * ((w - 6) / 2 + 6), y + (i / 2) * 38, (w - 6) / 2, 32, I_ISLEAT, i, CN[i], C.isleCorner == i);
+                y += 70 + 8;
+                detail((C.isle & ISLE_ALERTS) && !C.notif ? L"To get alerts, also turn on Show Windows Notifications." : L"Moves aside when the mouse comes near. Never shows over full screen games and videos.", x, w);
+            }
+        }
+        rule(g_open == S_DOCK);
+        if (mon.size() > 1) {
+            if (part(S_SCREENS, L"Screens", std::to_wstring(used) + L" of " + std::to_wstring(mon.size()) + L" on")) {  // a small map of them, as they stand
                 RECT all = {};
                 for (HMONITOR m : mon) { MONITORINFO mi = { sizeof mi }; GetMonitorInfoW(m, &mi); UnionRect(&all, &all, &mi.rcMonitor); }
                 const float k = min(w / (all.right - all.left), 110.f / (all.bottom - all.top)), left = x + (w - k * (all.right - all.left)) / 2;
@@ -1165,25 +1211,10 @@ static void buildItems() {
                     add(K_CORNER, left + (r.left - all.left) * k + 2, y + (r.top - all.top) * k + 2, (r.right - r.left) * k - 4, (r.bottom - r.top) * k - 4, m == home ? I_NONE : I_SCREEN, (int)screenBit(m), L"Screen " + std::to_wstring(n), m == home || (C.dockScreens & screenBit(m)));
                 }
                 y += (all.bottom - all.top) * k + 8;
-                detail(L"Click a screen to turn it on or off. The dock comes to the screen where you push the mouse against the bottom edge.", x, w); y += 14;
+                detail(C.dockHide ? L"Click a screen to turn it on or off. Blue is on. The dock comes to the screen where you push the mouse against the bottom edge." : L"Click a screen to turn it on or off. Blue is on. Every blue screen has its own dock.", x, w);
             }
-            toggle(L"Pin Dock", I_DPIN, !C.dockHide, 8);
-            toggle(L"Magnify Icons", I_DMAG, C.magnify, 12);
-            add(K_LABEL, x, y, w, 17, 0, 0, L"Icon Size"); y += 23;
-            int best = 0;
-            for (int i = 1; i < 4; i++) if (abs(DOCKSIZE[i] - C.dockSize) < abs(DOCKSIZE[best] - C.dockSize)) best = i;
-            seg({ L"Small", L"Medium", L"Large", L"Extra Large" }, I_DSIZE, best, x, y, w, 26); y += 34 + 14;
-            add(K_LABEL, x, y, w, 17, 0, 0, L"Corner Clock While the Dock Is Hidden"); y += 23;
-            seg({ L"Off", L"Time", L"Alerts", L"Both" }, I_ISLE, C.isle, x, y, w, 26); y += 34;
-            if (C.isle) {
-                y += 8;
-                static const wchar_t* CN[] = { L"Top Left", L"Top Right", L"Bottom Left", L"Bottom Right" };
-                for (int i = 0; i < 4; i++) add(K_CORNER, x + (i % 2) * ((w - 6) / 2 + 6), y + (i / 2) * 38, (w - 6) / 2, 32, I_ISLEAT, i, CN[i], C.isleCorner == i);
-                y += 70 + 8;
-                detail((C.isle & ISLE_ALERTS) && !C.notif ? L"To get alerts, also turn on Show Windows Notifications." : L"It steps aside when the mouse comes near, and stays away from full screen games and videos.", x, w);
-            }
+            rule(g_open == S_SCREENS);
         }
-        rule(g_open == S_DOCK);
     }
     if (part(S_BACK, L"Background", THEMES[C.theme])) {
         if (g_pages.size() > 1) { y -= 4; detail(L"For \"" + g_pages[g_page].name + L"\". Every desktop has its own background and clock color.", x, w); y += 10; }
@@ -1195,8 +1226,8 @@ static void buildItems() {
             add(K_PANEL, x, y, w, 0);
             y += 11;
             add(K_BUTTON, x + 11, y + 1, 122, 32, I_PICK, 0, L"Choose Image...");
-            seg({ L"Cover", L"Contain" }, I_FIT, C.contain, x + w - 11 - 146, y, 146, 26); y += 34 + 10;
-            slider(L"Dim Overlay", I_DIM, C.dim, 0, 85, L"%", x + 11, w - 22);
+            seg({ L"Fill", L"Fit" }, I_FIT, C.contain, x + w - 11 - 146, y, 146, 26); y += 34 + 10;
+            slider(L"Darken", I_DIM, C.dim, 0, 85, L"%", x + 11, w - 22);
             slider(L"Blur", I_BLUR, C.blur, 0, 24, L"px", x + 11, w - 22);
             g_items[panel].h = y - py;
         }
@@ -1207,7 +1238,7 @@ static void buildItems() {
             add(K_PANEL, x, y, w, 0);
             y += 11;
             detail(L"Shows the cover of the song that is playing. When nothing is playing, your previous background comes back.", x + 11, w - 22); y += 10;
-            slider(L"Dim Overlay", I_CDIM, C.coverDim, 0, 85, L"%", x + 11, w - 22);
+            slider(L"Darken", I_CDIM, C.coverDim, 0, 85, L"%", x + 11, w - 22);
             slider(L"Blur", I_CBLUR, C.coverBlur, 0, 24, L"px", x + 11, w - 22);
             g_items[panel].h = y - py;
         }
@@ -1250,16 +1281,16 @@ static void buildItems() {
     if (part(S_NOTIF, L"Notifications", !C.notif ? L"Off" : ok ? L"On" : L"Unavailable")) {
         detail(st, x, w); y += 12;
         toggle(L"Show Windows Notifications", I_NOTIF, C.notif, 12);
-        add(K_LABEL, x, y, w, 17, 0, 0, L"Corner Position"); y += 23;
+        add(K_LABEL, x, y, w, 17, 0, 0, L"Show Them In"); y += 23;
         static const wchar_t* CN[] = { L"Top Left", L"Top Right", L"Bottom Left", L"Bottom Right" };
         for (int i = 0; i < 4; i++) add(K_CORNER, x + (i % 2) * ((w - 6) / 2 + 6), y + (i / 2) * 38, (w - 6) / 2, 32, I_CORNER, i, CN[i], C.corner == i);
         y += 70 + 12;
-        add(K_LABEL, x, y, w, 17, 0, 0, L"Auto-Dismiss"); y += 23;
+        add(K_LABEL, x, y, w, 17, 0, 0, L"Hide After"); y += 23;
         seg({ L"5s", L"8s", L"15s", L"Stay" }, I_DUR, C.duration == 5 ? 0 : C.duration == 8 ? 1 : C.duration == 15 ? 2 : C.duration == 0 ? 3 : -1, x, y, w, 26); y += 34 + 12;
-        slider(L"Max Visible", I_MAX, C.maxVisible, 1, 5, L"", x, w); y += 2;
-        add(K_BUTTON, x, y, (w - 8) / 2, 32, I_REAL, 0, g_busyTest ? L"Sending..." : L"Real Windows Test");
-        add(K_BUTTON, x + (w + 8) / 2, y, (w - 8) / 2, 32, I_LAST, 0, L"Last Windows Notif"); y += 32 + 12;
-        add(K_GHOST, x, y, w, 28, I_MOCK, 0, L"Preview UI Card (Mock)"); y += 28;
+        slider(L"Most at the Same Time", I_MAX, C.maxVisible, 1, 5, L"", x, w); y += 2;
+        add(K_BUTTON, x, y, (w - 8) / 2, 32, I_REAL, 0, g_busyTest ? L"Sending..." : L"Send a Test");
+        add(K_BUTTON, x + (w + 8) / 2, y, (w - 8) / 2, 32, I_LAST, 0, L"Show the Latest"); y += 32 + 12;
+        add(K_GHOST, x, y, w, 28, I_MOCK, 0, L"Show an Example"); y += 28;
     }
     rule(g_open == S_NOTIF);
     if (part(S_TOOLS, L"Timer, Focus and Alarm", L"Volume " + std::to_wstring(C.volume) + L"%")) {
@@ -1278,10 +1309,10 @@ static void buildItems() {
     rule(g_open == S_LINKS);
     if (part(S_DESK, L"Full Screen and Startup", C.desk ? L"Desktop Mode" : L"Clock Only")) {
         toggle(L"Desktop Mode in Full Screen", I_DESK, C.desk, 8);
-        detail(g_desk ? L"Your screens and the look of the dock are under Dock and Screens." : L"Full screen becomes your desktop: a dock with your pinned and open apps replaces the Windows taskbar.", x, w); y += 12;
+        detail(g_desk ? L"The dock and your screens have their own parts at the top." : L"Full screen becomes your desktop: a dock with your pinned and open apps replaces the Windows taskbar.", x, w); y += 12;
         toggle(L"Start with Windows", I_BOOT, g_boot, 8);
         toggle(L"Start in Full Screen", I_FS, C.startFs, 8);
-        toggle(L"Auto-hide Bar on Idle", I_HIDE, C.autohide, 8);
+        toggle(L"Hide Buttons When the Mouse Rests", I_HIDE, C.autohide, 8);
         toggle(L"Keep Screen Awake", I_AWAKE, C.awake, 0);
         if (C.desk) { y += 14; add(K_BUTTON, x, y, w, 32, I_GO, 0, g_desk ? L"Back to Windows Desktop" : L"Open Desktop Mode"); y += 32; }
     }
@@ -1300,9 +1331,9 @@ static void buildItems() {
     g_contentH = y - y0 + 14;
 }
 
-static float bodyH() { return vh() - 24 - HEAD; }
+static float bodyH() { return dH() - 24 - HEAD; }
 static float maxScroll() { return max(0.f, g_contentH - bodyH()); }
-static void invalidateDrawer() { invalidate(dX() - 2, 0, dW() + 14, vh()); }
+static void invalidateDrawer() { if (g_sw) swDirty(); else invalidate(dX() - 2, 0, dW() + 14, vh()); }
 
 static bool scrollThumb(float& y, float& h) {
     float m = maxScroll(), b = bodyH();
@@ -1313,8 +1344,27 @@ static bool scrollThumb(float& y, float& h) {
 }
 
 // The settings lie on the same glass as the dock. The glass needs everything behind it, so it is made when the whole drawer is painted and kept for the small repaints.
-static Surf g_glass;
+static Surf g_glass, g_swBack;  // g_swBack = what was on the screen where the window with the settings opened
+static void swGlass(Surf& s, float X, float DW) {
+    if (!g_glass.p || g_glass.w != g_swW || g_glass.h != g_swH) {
+        g_glass.release();
+        g_glass.alloc(0, 0, g_swW, g_swH);
+        Surf back;
+        back.alloc(0, 0, g_swW, g_swH);
+        if (back.p && g_glass.p) {
+            memset(g_glass.p, 0, (size_t)g_swW * g_swH * 4);
+            for (int y = 0; y < g_swH; y++) for (int x = 0; x < g_swW; x++) back.p[(size_t)y * g_swW + x] = g_swBack.p && y < g_swBack.h && x < g_swBack.w ? g_swBack.p[(size_t)y * g_swBack.w + x] : 0xFF000000 | T().bg;
+            blurColor(back, (int)(16 * S));
+            softShadow(g_glass, X, 14, DW, dH() - 24, 20, 8, .30f);
+            glassSheet(g_glass, back, X, 12, DW, dH() - 24, 20, look() == LIGHT, 1);
+            roundRect(g_glass, X, 12, DW, dH() - 24, 20, { T().surface.rgb, .45f });  // any app can be behind it
+        }
+        back.release();
+    }
+    if (g_glass.p) blit(s, g_glass, 0, 0, 1);
+}
 static void drawerGlass(Surf& s, float X, float DW) {
+    if (g_sw) { swGlass(s, X, DW); return; }
     const int x0 = max(0, (int)(X * S)), x1 = min(cw, (int)ceilf((X + DW) * S)), y0 = (int)(12 * S), y1 = min(ch, (int)ceilf((vh() - 12) * S));
     if (x1 <= x0 || y1 <= y0) return;
     if (s.x <= x0 && s.y <= y0 && s.x + s.w >= x1 && s.y + s.h >= y1) {
@@ -1335,7 +1385,7 @@ static void drawerGlass(Surf& s, float X, float DW) {
 }
 
 static void drawDrawer(Surf& s) {
-    fillRect(s, 0, 0, vw(), ch / S, { 0, .25f });
+    if (!g_sw) fillRect(s, 0, 0, vw(), ch / S, { 0, .25f });
     float X = dX(), DW = dW();
     if (s.cx1 < X * S) return;
     g_scroll = max(0.f, min(maxScroll(), g_scroll));
@@ -1461,6 +1511,7 @@ static void paint() {
         drawPlayer(s);
         drawBar(s);
         drawPages(s);
+        drawBand(s);
         drawDragged(s);
         ULONGLONG now = GetTickCount64();
         for (auto c : g_cards) {
@@ -1468,7 +1519,7 @@ static void paint() {
             if (c->leaving) e *= max(0.f, 1 - (now - c->leaving) / 190.f);
             blit(s, c->img, (int)roundf((cardX() - SH) * S), (int)roundf((c->y - SH + dy) * S), e);
         }
-        if (g_drawer) drawDrawer(s);
+        if (inside()) drawDrawer(s);
         BITMAPINFO bi = {};
         bi.bmiHeader = { sizeof(BITMAPINFOHEADER), s.w, -s.h, 1, 32, BI_RGB, 0, 0, 0, 0, 0 };
         SetDIBitsToDevice(dc, r.left, r.top, s.w, s.h, 0, 0, 0, s.h, s.p, &bi, DIB_RGB_COLORS);
@@ -1478,7 +1529,19 @@ static void paint() {
 }
 
 // ================================================================ behaviour
-static void applyDock() { dockLook(C.dockSize, C.magnify != 0, C.dockHide != 0, (uint32_t)C.dockScreens); islandLook(C.isle, C.isleCorner); }
+int dockMode() { return C.dockHide ? 0 : C.dockBar ? 2 : 1; }
+static void applyDock() { dockLook(C.dockHide || !C.dockBar ? C.dockSize : C.dockPin, C.magnify != 0, C.dockHide != 0, C.dockBar != 0, (uint32_t)C.dockScreens); islandLook(C.isle, C.isleCorner); dockWinKey(C.winKey != 0); }
+// The settings list the screens besides that of the desktop. When it starts on another one, the one it was on takes its place in the list:
+// the same screens stay in use.
+static void keepScreens() {
+    const int now = (int)screenBit(MonitorFromWindow(W, MONITOR_DEFAULTTONEAREST));
+    const int was = C.dockHome ? C.dockHome : (int)screenBit(MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));  // before 3.8.8 it was not kept
+    if (!now || now == C.dockHome) return;
+    if (C.dockScreens && was != now) C.dockScreens = (C.dockScreens | was) & ~now;
+    C.dockHome = now;
+    applyDock();
+    saveConfig();
+}
 static void applyAwake() {  // a timer or alarm keeps the PC awake, but lets the screen turn off
     SetThreadExecutionState(ES_CONTINUOUS | (C.awake ? ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : toolCounting() ? ES_SYSTEM_REQUIRED : 0));
 }
@@ -1491,6 +1554,7 @@ static void applyFrame() {
 
 static void refresh(bool wall) {  // after any settings change
     if (wall) { buildWall(); applyFrame(); redrawItems(); }
+    if (g_sw) g_glass.release();         // it can have other colors now
     updateClock(true);
     layoutPlayer(true, false);
     scheduleClock();
@@ -1499,18 +1563,122 @@ static void refresh(bool wall) {  // after any settings change
 
 static void wake() {
     if (g_idle) { g_idle = false; startAnim(); SetCursor(LoadCursorW(0, IDC_ARROW)); }
-    if ((C.autohide || C.media == MP_AUTO) && !g_drawer) SetTimer(W, TM_IDLE, 3000, 0); else KillTimer(W, TM_IDLE);
+    if ((C.autohide || C.media == MP_AUTO) && !inside()) SetTimer(W, TM_IDLE, 3000, 0); else KillTimer(W, TM_IDLE);
 }
 
-static void closeList() { if (g_list) { HWND l = g_list; g_list = 0; DestroyWindow(l); } }
+static void closeList() { if (g_list) { HWND l = g_list; g_list = 0; DestroyWindow(l); if (g_sw) SetTimer(g_sw, 1, 100, 0); } }
 
-static void setDrawer(bool on) {
-    const bool was = g_drawer;
+static void setDrawer(bool on, HMONITOR at = 0);
+static bool drawerMove(float x, float y);
+static bool drawerDown(float x, float y, HWND h);
+static void drawerUp(float x);
+static void drawerWheel(int by);
+static int hitItem(float x, float y);
+#define WM_SW_PAINT (WM_APP + 60)
+static bool g_swAsked;
+static HDC g_swDC; static HBITMAP g_swBmp; static Surf g_swS;
+static HMONITOR g_swOn;
+static void swDirty() { if (g_sw && !g_swAsked) g_swAsked = PostMessageW(g_sw, WM_SW_PAINT, 0, 0) != 0; }
+static void swDrop() { if (g_swBmp) DeleteObject(g_swBmp); if (g_swDC) DeleteDC(g_swDC); g_swBmp = 0; g_swDC = 0; g_swS = Surf(); }
+static RECT swPlace() {  // at the right side of its screen, above a pinned dock
+    MONITORINFO mi = { sizeof mi };
+    GetMonitorInfoW(g_swOn, &mi);
+    const int w = min((int)(374 * S), (int)(mi.rcMonitor.right - mi.rcMonitor.left));
+    return { mi.rcMonitor.right - w, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom - (LONG)ceilf(dockRoom() * S) };
+}
+static void swPaint() {
+    g_swAsked = false;
+    if (!g_sw) return;
+    const RECT r = swPlace();
+    g_swW = r.right - r.left; g_swH = r.bottom - r.top;
+    if (g_swW < 1 || g_swH < 1) return;
+    if (!g_swBmp || g_swS.w != g_swW || g_swS.h != g_swH) {
+        swDrop();
+        g_swDC = CreateCompatibleDC(0);
+        BITMAPINFO bi = {};
+        bi.bmiHeader = { sizeof(BITMAPINFOHEADER), g_swW, -g_swH, 1, 32, BI_RGB, 0, 0, 0, 0, 0 };
+        void* bits = 0;
+        g_swBmp = CreateDIBSection(g_swDC, &bi, DIB_RGB_COLORS, &bits, 0, 0);
+        if (!g_swBmp) { swDrop(); return; }
+        SelectObject(g_swDC, g_swBmp);
+        g_swS.p = (uint32_t*)bits; g_swS.w = g_swW; g_swS.h = g_swH;
+        g_swS.unclip();
+    }
+    GdiFlush();
+    memset(g_swS.p, 0, (size_t)g_swW * g_swH * 4);
+    drawDrawer(g_swS);
+    POINT at = { r.left, r.top }, from = { 0, 0 };
+    SIZE z = { g_swW, g_swH };
+    BLENDFUNCTION f = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(g_sw, 0, &at, &z, g_swDC, &from, 0, &f, ULW_ALPHA);
+}
+static LRESULT CALLBACK swProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (h != g_sw) return DefWindowProcW(h, m, w, l);  // it is being made, or closed
+    const float x = GET_X_LPARAM(l) / S, y = GET_Y_LPARAM(l) / S;
+    switch (m) {
+    case WM_SW_PAINT: swPaint(); return 0;
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
+        TrackMouseEvent(&t);
+        drawerMove(x, y);
+        return 0;
+    }
+    case WM_MOUSELEAVE: if (g_hover != -1 && !g_dragId) { g_hover = -1; swDirty(); } return 0;
+    case WM_LBUTTONDOWN: if (g_list) closeList(); else drawerDown(x, y, h); return 0;
+    case WM_LBUTTONUP: drawerUp(x); return 0;
+    case WM_CAPTURECHANGED: if (g_dragId || g_dragBar >= 0) { g_dragId = 0; g_dragBar = -1; saveConfig(); } return 0;
+    case WM_MOUSEWHEEL: drawerWheel(GET_WHEEL_DELTA_WPARAM(w)); return 0;
+    case WM_SETCURSOR: {
+        POINT p;
+        GetCursorPos(&p); ScreenToClient(h, &p);
+        SetCursor(LoadCursorW(0, hitItem(p.x / S, p.y / S) != -1 ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
+    case WM_KEYDOWN: if (w == VK_ESCAPE) setDrawer(false); return 0;
+    case WM_CLOSE: setDrawer(false); return 0;
+    case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) SetTimer(h, 1, 100, 0); return 0;  // not at once: it may go to a window of ours
+    case WM_TIMER: {
+        const HWND f = GetForegroundWindow();
+        if (!f) return 0;               // on its way
+        KillTimer(h, 1);
+        if (f != h && f != g_list && GetAncestor(f, GA_ROOTOWNER) != h) setDrawer(false);
+        return 0;
+    }
+    case WM_DRAWITEM: case WM_COMMAND: case WM_CTLCOLORLISTBOX: return SendMessageW(W, m, w, l);  // the list of fonts
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void swOpen(HMONITOR on) {
+    static WNDCLASSW c;
+    if (!c.lpfnWndProc) {
+        c.lpfnWndProc = swProc; c.hInstance = GetModuleHandleW(0); c.lpszClassName = APP_ID L"Settings";
+        RegisterClassW(&c);
+    }
+    MONITORINFO mi = { sizeof mi };
+    g_swOn = on && GetMonitorInfoW(on, &mi) ? on : MonitorFromWindow(W, MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(g_swOn, &mi);
+    const RECT r = swPlace();
+    if (auto f = SYS("dwmapi.dll", DwmFlush)) f();  // a menu that has just closed is gone from the screen
+    g_swBack.release();
+    g_swBack.alloc(r.left, r.top, r.right - r.left, mi.rcMonitor.bottom - r.top);  // to the bottom: the dock can be changed meanwhile
+    if (!glassScreen(g_swBack)) g_swBack.release();
+    g_glass.release();
+    g_sw = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, c.lpszClassName, L"Settings", WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, c.hInstance, 0);
+    g_swW = r.right - r.left; g_swH = r.bottom - r.top;
+}
+static void setDrawer(bool on, HMONITOR at) {
     closeList();
     g_import = false; g_found.clear();
     if (on) g_boot = startupOn();
-    g_drawer = on; g_hover = g_open = -1; g_dragId = 0; g_scroll = on ? 0 : g_scroll; g_note.clear();
-    if (!on) { std::vector<Item>().swap(g_items); g_glass.release(); if (was && g_desk) dockBack(); }
+    if (on && g_desk && !g_sw) swOpen(at);
+    g_drawer = on; g_hover = g_open = -1; g_dragId = 0; g_dragBar = -1; g_scroll = on ? 0 : g_scroll; g_note.clear();
+    if (!on) {
+        std::vector<Item>().swap(g_items);
+        if (HWND h = g_sw) { g_sw = 0; g_swAsked = false; DestroyWindow(h); swDrop(); g_swBack.release(); }
+        g_glass.release();
+    }
+    if (g_sw) { swPaint(); ShowWindow(g_sw, SW_SHOW); SetForegroundWindow(g_sw); }
+    dockSetup(on && g_desk);
     wake();
     if (on && g_bar < 1) startAnim();
     invalidateAll();
@@ -1537,28 +1705,34 @@ static LRESULT keepBehind(LPARAM l) {  // clicking the desktop must not bring it
     p->flags = (p->flags & ~SWP_NOZORDER) | SWP_NOOWNERZORDER;
     return 0;
 }
+void dockBehindOn(Surf& s, int w, int h) {
+    Surf p;
+    for (size_t i = 0, n = (size_t)s.w * s.h; i < n; i++) s.p[i] = 0xFF000000 | T().bg;
+    if (!(g_coverOn ? loadImage(g_media.cover, w, h, p) : look() == WALL && loadImage(C.wallpaper, w, h, C.contain, p))) return;  // the picture is only in memory while it is drawn
+    blurColor(p, (int)roundf((g_coverOn ? C.coverBlur : C.blur) * S * .58f));
+    blit(s, p, 0, 0, 1);
+    fillRect(s, s.x / S - 1, s.y / S - 1, s.w / S + 2, s.h / S + 2, { 0, (g_coverOn ? C.coverDim : C.dim) / 100.f });
+    p.release();
+}
+static void closeEdit(bool keep);
+static void behindClick(bool menu, POINT at);
 static LRESULT CALLBACK behindProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
+    case WM_LBUTTONDOWN: behindClick(false, {}); return 0;
+    case WM_RBUTTONUP: { POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ClientToScreen(h, &p); behindClick(true, p); return 0; }
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
     case WM_WINDOWPOSCHANGING: return keepBehind(l);
     case WM_SETCURSOR: SetCursor(LoadCursorW(0, IDC_ARROW)); return TRUE;
-    case WM_PAINT: {  // the picture is only in memory while it is drawn
+    case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
         RECT r;
         GetClientRect(h, &r);
-        Surf s, p;
+        Surf s;
         s.alloc(0, h == g_strip ? ch - 1 : 0, r.right, r.bottom);
         if (s.p) {
-            if (h == g_strip) dockBehind(s); else
-            for (size_t i = 0, n = (size_t)s.w * s.h; i < n; i++) s.p[i] = 0xFF000000 | T().bg;
-            if (h != g_strip && (g_coverOn ? loadImage(g_media.cover, s.w, s.h, p) : look() == WALL && loadImage(C.wallpaper, s.w, s.h, C.contain, p))) {
-                blurColor(p, (int)roundf((g_coverOn ? C.coverBlur : C.blur) * S * .58f));
-                blit(s, p, 0, 0, 1);
-                fillRect(s, -1, -1, s.w / S + 2, s.h / S + 2, { 0, (g_coverOn ? C.coverDim : C.dim) / 100.f });
-                p.release();
-            }
+            if (h == g_strip) dockBehind(s); else dockBehindOn(s, r.right, r.bottom);
             BITMAPINFO bi = {};
             bi.bmiHeader = { sizeof(BITMAPINFOHEADER), s.w, -s.h, 1, 32, BI_RGB, 0, 0, 0, 0, 0 };
             SetDIBitsToDevice(dc, 0, 0, s.w, s.h, 0, 0, 0, s.h, s.p, &bi, DIB_RGB_COLORS);
@@ -1626,6 +1800,7 @@ static void setDesk(bool on) {
         SetWindowLongPtrW(W, GWL_EXSTYLE, x | WS_EX_TOOLWINDOW);  // not an app among the others in Alt+Tab
         SetPropW(W, L"NonRudeHWND", (HANDLE)1);                   // nor a game that wants the whole screen
         fit();
+        keepScreens();
         dockEnter(W, MonitorFromWindow(W, MONITOR_DEFAULTTONEAREST));
         coverScreens(true);
         onResize();
@@ -1644,6 +1819,7 @@ static void setDesk(bool on) {
 static void setFullscreen(bool on) {
     if (on == g_fs) return;
     closeList();
+    if (g_drawer && (g_sw || (on && C.desk))) setDrawer(false);  // it is in another window from now on
     const bool desk = g_desk;
     if (desk) setDesk(false);
     if (on) {
@@ -1668,7 +1844,7 @@ static void setFullscreen(bool on) {
 static bool pickWallpaper() {
     wchar_t f[1024] = L"";
     OPENFILENAMEW o = {};
-    o.lStructSize = sizeof o; o.hwndOwner = W; o.lpstrFile = f; o.nMaxFile = 1024;
+    o.lStructSize = sizeof o; o.hwndOwner = g_sw ? g_sw : W; o.lpstrFile = f; o.nMaxFile = 1024;
     o.lpstrFilter = L"Images\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp\0"; o.lpstrTitle = L"Choose Wallpaper Image";
     o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_EXPLORER;
     auto open = SYS("comdlg32.dll", GetOpenFileNameW);
@@ -1729,7 +1905,8 @@ static void showPage() {  // after g_page changed
     C.theme = p.theme; C.base = p.base; C.contain = p.contain; C.dim = p.dim; C.blur = p.blur; C.coverDim = p.coverDim; C.coverBlur = p.coverBlur; C.color = p.color; C.wallpaper = p.wallpaper;
     if (C.theme == WALL && !exists(C.wallpaper)) C.theme = DARK;
     if (C.base == WALL && !exists(C.wallpaper)) C.base = DARK;
-    g_sel = g_hoverIt = g_hoverTab = g_dragIt = -1; g_dragging = false;
+    g_sel = g_hoverIt = g_hoverTab = g_dragIt = -1; g_dragging = g_band = false;
+    for (auto& d : g_pages) for (auto& i : d.items) i.on = false;
     clearCards();
     saveConfig();
     saveDesk();
@@ -1841,33 +2018,49 @@ static void openImport() {
     invalidateAll();
 }
 
-static void removeItem(int k) {
-    if (k < 0 || k >= (int)items().size()) return;
-    deskDiscard(items()[k]);
-    items().erase(items().begin() + k);
+static void removePicked() {  // all that are selected
+    const int n = picked();
+    if (!n) return;
+    if (n > 1 && MessageBoxW(W, (L"Remove these " + std::to_wstring(n) + L" shortcuts from the desktop?\n\nYour apps and files are not deleted.").c_str(), L"Portable Desktop", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    auto& v = items();
+    for (size_t k = v.size(); k--;) if (v[k].on) { deskDiscard(v[k]); v.erase(v.begin() + k); }
     g_sel = g_hoverIt = -1;
     placeItems();
     saveDesk();
     invalidateAll();
 }
-static void dropItem(float x, float y) {  // end of a drag inside the window
+static void openPicked() {
+    std::vector<wstr> f;
+    for (auto& i : items()) if (i.on && f.size() < 15) f.push_back(i.path);  // not a hundred windows by accident
+    for (auto& p : f) deskOpen(p, 0);
+}
+static void dropItem(float x, float y) {  // end of a drag inside the window: everything selected goes along
     int k = g_dragIt, tab = hitPage(x, y);
     g_dragIt = -1; g_dragging = false; g_hoverTab = -1;
     invalidateAll();
-    if (dockOn() && y >= vh()) { dockPin(items()[k].path); return; }
+    auto& v = items();
+    if (dockOn() && y >= vh()) { std::vector<wstr> f; for (auto& i : v) if (i.on) f.push_back(i.path); for (auto& p : f) dockPin(p); return; }
     if (tab >= 0) {
         if (tab == g_page || tab >= (int)g_pages.size()) return;
-        DeskItem i = items()[k];
-        deskFree(i);
-        i.col = i.row = i.sc = i.sr = -1;
-        items().erase(items().begin() + k);
-        g_pages[tab].items.push_back(i);
+        for (size_t n = 0; n < v.size();) {
+            if (!v[n].on) { n++; continue; }
+            DeskItem i = v[n];
+            deskFree(i);
+            i.col = i.row = i.sc = i.sr = -1; i.on = false;
+            v.erase(v.begin() + n);
+            g_pages[tab].items.push_back(i);
+        }
         g_sel = g_hoverIt = -1;
     } else {
-        DeskItem& i = items()[k];
-        int c = max(0, min(gridCols() - 1, (int)floorf((x - g_ox + IW / 2 - IX) / IW))), r = max(0, min(gridRows() - 1, (int)floorf((y - g_oy + IH / 2 - IY) / IH)));
-        for (auto& o : items()) if (&o != &i && o.sc == c && o.sr == r) { o.col = i.sc; o.row = i.sr; }  // trade places
-        i.col = c; i.row = r;
+        int dc = (int)floorf((x - g_ox + IW / 2 - IX) / IW) - v[k].sc, dr = (int)floorf((y - g_oy + IH / 2 - IY) / IH) - v[k].sr;
+        int c0 = 999, c1 = 0, r0 = 999, r1 = 0;
+        for (auto& i : v) if (i.on && i.sc >= 0) { c0 = min(c0, i.sc); c1 = max(c1, i.sc); r0 = min(r0, i.sr); r1 = max(r1, i.sr); }
+        dc = max(-c0, min(gridCols() - 1 - c1, dc)); dr = max(-r0, min(gridRows() - 1 - r1, dr));  // the group keeps its shape
+        auto moving = [&](int c, int r) { for (auto& i : v) if (i.on && i.sc == c && i.sr == r) return true; return false; };
+        std::vector<POINT> left;  // cells that become free: for those that stood in the way
+        for (auto& i : v) if (i.on && i.sc >= 0 && !moving(i.sc - dc, i.sr - dr)) left.push_back({ i.sc, i.sr });
+        for (auto& o : v) if (!o.on && o.sc >= 0 && !left.empty() && moving(o.sc - dc, o.sr - dr)) { o.col = left[0].x; o.row = left[0].y; left.erase(left.begin()); }
+        for (auto& i : v) if (i.on && i.sc >= 0) { i.col = i.sc + dc; i.row = i.sr + dr; }
     }
     placeItems();
     saveDesk();
@@ -1948,7 +2141,7 @@ static void sortItems(bool type) {
         if (type) if (int c = lstrcmpiW(kind(a).c_str(), kind(b).c_str())) return c < 0;
         return lstrcmpiW(a.name.c_str(), b.name.c_str()) < 0;
     });
-    for (auto& i : items()) i.col = i.row = -1;
+    for (auto& i : items()) { i.col = i.row = -1; i.on = false; }
     g_sel = g_hoverIt = -1;
     placeItems();
     saveDesk();
@@ -1985,18 +2178,24 @@ static void pasteFiles(int c, int r) {
     CloseClipboard();
     if (!f.empty()) addFiles(f, c, r);
 }
-static void deskMenu(float x, float y) {  // right click
-    enum { X_OPEN = 1, X_ADMIN, X_NAME, X_REMOVE, X_IMPORT, X_FILES, X_NEW, X_PNAME, X_PDEL, X_DOCK, X_REFRESH, X_BYNAME, X_BYTYPE, X_PASTE, X_FOLDER, X_WALL, X_SCREEN, X_SET, X_PLACE, X_SIZE = 40, X_TOOL = 50 };
-    int tab = hitPage(x, y);
+static void deskMenu(float x, float y, const POINT* other = 0) {  // right click; other = on another screen, which has no shortcuts of its own
+    enum { X_OPEN = 1, X_ADMIN, X_NAME, X_REMOVE, X_IMPORT, X_FILES, X_NEW, X_PNAME, X_PDEL, X_DOCK, X_REFRESH, X_BYNAME, X_BYTYPE, X_PASTE, X_FOLDER, X_WALL, X_SCREEN, X_SET, X_PLACE, X_ALL, X_SIZE = 40, X_TOOL = 50 };
+    int tab = other ? -1 : hitPage(x, y);
     if (tab >= 0 && tab < (int)g_pages.size()) setPage(tab);
-    int k = tab >= 0 ? -1 : hitDesk(x, y);
-    g_sel = k;
+    int k = tab >= 0 || other ? -1 : hitDesk(x, y);
+    if (k >= 0 && items()[k].on) g_sel = k; else pick(k);
+    const int many = picked();
     invalidateAll();
     UpdateWindow(W);
     std::vector<MenuItem> m;
     const std::vector<MenuItem> pages = { { X_NEW, L"New Desktop", L"", g_pages.size() >= MAX_PAGES }, { X_PNAME, L"Rename This Desktop..." }, { X_PDEL, L"Delete This Desktop...", L"", g_pages.size() < 2 } };
     wstr place;
-    if (k >= 0) {
+    if (k >= 0 && many > 1) {
+        m.push_back({ X_OPEN, L"Open All " + std::to_wstring(many), L"Enter", many > 15 });
+        if (dockOn()) m.push_back({ X_DOCK, L"Keep in Dock" });
+        m.push_back({});
+        m.push_back({ X_REMOVE, L"Remove", L"Del" });
+    } else if (k >= 0) {
         const wstr& f = items()[k].path;
         size_t d = f.rfind(L'.');
         bool app = d != wstr::npos && (!_wcsicmp(f.c_str() + d, L".exe") || !_wcsicmp(f.c_str() + d, L".lnk"));
@@ -2015,6 +2214,7 @@ static void deskMenu(float x, float y) {  // right click
         m.push_back({ 0, L"Icon Size", L"", false, false, { { X_SIZE, L"Small", L"", false, C.iconSize == 0 }, { X_SIZE + 1, L"Medium", L"", false, C.iconSize == 1 }, { X_SIZE + 2, L"Large", L"", false, C.iconSize == 2 } } });
         m.push_back({});
         m.push_back({ X_FOLDER, L"New Folder" });
+        if (!other && !g_view) m.push_back({ X_ALL, L"Select All", L"Ctrl+A", items().empty() });
         m.push_back({ X_PASTE, L"Paste as Shortcut", L"Ctrl+V", !IsClipboardFormatAvailable(CF_HDROP) });
         m.push_back({ 0, L"Add", L"", false, false, { { X_IMPORT, L"From Windows Desktop..." }, { X_FILES, L"Choose Files..." } } });
         m.push_back({});
@@ -2027,20 +2227,23 @@ static void deskMenu(float x, float y) {  // right click
     }
     POINT p = { (int)(x * S), (int)(y * S) };
     ClientToScreen(W, &p);
+    if (other) p = *other;
     int id = k >= 0 ? items()[k].id : 0;
     const int c = glassMenu(m, p);
     if (id && (k >= (int)items().size() || items()[k].id != id)) return;  // something changed while the menu was open
     const int col = (int)floorf((x - IX) / IW), row = (int)floorf((y - IY) / IH);
-    const bool in = !g_view && col >= 0 && row >= 0 && col < gridCols() && row < gridRows();
+    const bool in = !other && !g_view && col >= 0 && row >= 0 && col < gridCols() && row < gridRows();
+    if (other && (c >= X_TOOL || c == X_FOLDER || c == X_IMPORT || c == X_FILES || c == X_PNAME || c == X_PDEL || c == X_SET)) { dockRaise(); SetForegroundWindow(W); }  // these go on at the first screen
     if (c >= X_TOOL) { setView(c - X_TOOL); return; }
     if (c >= X_SIZE) { C.iconSize = c - X_SIZE; iconSizes(); redrawItems(); placeItems(); saveConfig(); invalidateAll(); return; }
     switch (c) {
-    case X_OPEN: deskOpen(items()[k].path, 0); break;
+    case X_OPEN: openPicked(); break;
+    case X_ALL: pickAll(); break;
     case X_ADMIN: deskOpen(items()[k].path, L"runas"); break;
     case X_PLACE: deskReveal(place); break;
-    case X_DOCK: dockPin(wstr(items()[k].path)); break;
+    case X_DOCK: { std::vector<wstr> f; for (auto& i : items()) if (i.on) f.push_back(i.path); for (auto& p : f) dockPin(p); break; }
     case X_NAME: rename(k); break;
-    case X_REMOVE: removeItem(k); break;
+    case X_REMOVE: removePicked(); break;
     case X_IMPORT: setView(V_CLOCK); openImport(); break;
     case X_FILES: setView(V_CLOCK); chooseFiles(); break;
     case X_NEW: newPage(); break;
@@ -2055,6 +2258,11 @@ static void deskMenu(float x, float y) {  // right click
     case X_SCREEN: deskOpen(L"ms-settings:display", 0); break;
     case X_SET: setDrawer(true); break;
     }
+}
+static void behindClick(bool menu, POINT at) {  // on the desktop of another screen
+    closeEdit(true);
+    panelClose();
+    if (menu) deskMenu(0, 0, &at); else pick(-1);
 }
 static void onIcon(DeskIcon& r) {
     for (int k = 0; k < (int)items().size(); k++) {
@@ -2184,6 +2392,7 @@ static void checkTools() {
 }
 
 // What the panels of the dock need from here.
+void dockModeSet(int mode) { if (mode != dockMode()) SendMessageW(W, WM_APP_DOCK, DK_PIN, 1 + mode); }
 bool awakeOn() { return C.awake != 0; }
 void awakeSet(bool on) { C.awake = on; applyAwake(); saveConfig(); if (g_drawer) invalidateDrawer(); }
 void toolShow(int v) {
@@ -2229,10 +2438,10 @@ static void openFonts(const Item& it) {
         col->Release();
     }
     POINT p = { (int)(it.x * S), (int)((it.y + it.h + 4) * S) };
-    ClientToScreen(W, &p);
-    int h = (int)(min(300.f, max(120.f, vh() - it.y - it.h - 20)) * S);
-    g_list = CreateWindowExW(WS_EX_TOOLWINDOW, L"LISTBOX", 0, WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_SORT | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-                             p.x, p.y, (int)(it.w * S), h, W, 0, GetModuleHandleW(0), 0);
+    ClientToScreen(g_sw ? g_sw : W, &p);
+    int h = (int)(min(300.f, max(120.f, dH() - it.y - it.h - 20)) * S);
+    g_list = CreateWindowExW(WS_EX_TOOLWINDOW | (g_sw ? WS_EX_TOPMOST : 0), L"LISTBOX", 0, WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_SORT | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                             p.x, p.y, (int)(it.w * S), h, g_sw ? g_sw : W, 0, GetModuleHandleW(0), 0);
     if (!g_list) return;
     g_listProc = (WNDPROC)SetWindowLongPtrW(g_list, GWLP_WNDPROC, (LONG_PTR)listProc);
     SendMessageW(g_list, LB_SETITEMHEIGHT, 0, (int)(28 * S));
@@ -2277,13 +2486,17 @@ static void slideTo(const Item& it, float mx, bool done) {
     int v = it.lo + (int)roundf(p * (it.hi - it.lo));
     if (it.id == I_SIZE) v &= ~1;
     int* t = it.id == I_SIZE ? &C.size : it.id == I_DIM ? &C.dim : it.id == I_BLUR ? &C.blur : it.id == I_CDIM ? &C.coverDim : it.id == I_CBLUR ? &C.coverBlur : it.id == I_MSIZE ? &C.mediaSize : it.id == I_VISH ? &C.visHeight :
-             it.id == I_VOL ? &C.volume : it.id == I_FOCUS ? &C.focusMin : it.id == I_BREAK ? &C.breakMin : it.id == I_LONG ? &C.longMin : &C.maxVisible;
+             it.id == I_VOL ? &C.volume : it.id == I_FOCUS ? &C.focusMin : it.id == I_BREAK ? &C.breakMin : it.id == I_LONG ? &C.longMin : it.id == I_DSIZE ? &C.dockSize : it.id == I_PSIZE ? &C.dockPin : &C.maxVisible;
     bool ch_ = *t != v;
     *t = v;
     if (ch_ && it.id == I_SIZE) updateClock(true);
     if (ch_ && it.id == I_MSIZE) layoutPlayer(false, false);
     if (ch_ && (it.id == I_VISH || it.id == I_DIM || it.id == I_CDIM)) invalidateAll();
     if (ch_ && (it.id == I_FOCUS || it.id == I_BREAK || it.id == I_LONG)) { toolLengths(C.focusMin, C.breakMin, C.longMin); if (g_view == V_FOCUS) updateClock(true); }
+    if (it.id == I_DSIZE || it.id == I_PSIZE) {
+        if (ch_ && (it.id == I_DSIZE) == (C.dockHide || !C.dockBar)) dockTry(v);  // the other one is not in use now
+        if (done) { applyDock(); onResize(); }
+    }
     if (done && it.id == I_VOL) toolSound(true, C.volume, false);  // hear how loud it is
     if (done && (it.id == I_DIM || it.id == I_CDIM)) backChanged();
     if (done) { saveConfig(); if (it.id == I_BLUR || it.id == I_CBLUR) { buildWall(); invalidateAll(); } }
@@ -2299,7 +2512,7 @@ static void openPart(int n) {  // opens a part of the settings, or closes it
     float a = 0, b = 0;  // from its title to the next one
     for (auto& it : g_items) if (it.kind == K_SECT) { if (it.arg == n) a = it.y; else if (a && !b) b = it.y; }
     if (!b) b = g_contentH - g_scroll + 12 + HEAD;
-    const float top = 12 + HEAD + 6, low = vh() - 20;
+    const float top = 12 + HEAD + 6, low = dH() - 20;
     if (a < top) g_scroll -= top - a;
     else if (b > low) g_scroll += min(b - low, a - top);
     g_scroll = max(0.f, min(maxScroll(), g_scroll));
@@ -2311,7 +2524,7 @@ static void act(Item it) {  // by value: the list is rebuilt while handling
     case I_COLOR: {
         static COLORREF cust[16];
         CHOOSECOLORW c = {};
-        c.lStructSize = sizeof c; c.hwndOwner = W; c.lpCustColors = cust; c.Flags = CC_FULLOPEN | CC_RGBINIT;
+        c.lStructSize = sizeof c; c.hwndOwner = g_sw ? g_sw : W; c.lpCustColors = cust; c.Flags = CC_FULLOPEN | CC_RGBINIT;
         c.rgbResult = RGB(C.color >> 16, (C.color >> 8) & 255, C.color & 255);
         auto choose = SYS("comdlg32.dll", ChooseColorW);
         if (!choose || !choose(&c)) return;
@@ -2333,8 +2546,8 @@ static void act(Item it) {  // by value: the list is rebuilt while handling
     case I_LAST: if (C.notif) notifyLatest(); else note(L"Turn on \"Show Windows Notifications\" first."); return;
     case I_MOCK: mockToast(); return;
     case I_IMPORT: setView(V_CLOCK); openImport(); return;
-    case I_ADDFILE: setDrawer(false); setView(V_CLOCK); chooseFiles(); return;
-    case I_NEWDESK: setDrawer(false); newPage(); return;
+    case I_ADDFILE: setDrawer(false); setView(V_CLOCK); if (g_desk) { dockRaise(); SetForegroundWindow(W); } chooseFiles(); return;  // these go on at the desktop
+    case I_NEWDESK: setDrawer(false); if (g_desk) { dockRaise(); SetForegroundWindow(W); } newPage(); return;
     case I_IMPITEM: g_found[it.arg].on ^= 1; invalidateDrawer(); return;
     case I_IMPALL: { bool all = true; for (auto& f : g_found) all &= f.on; for (auto& f : g_found) f.on = !all; invalidateDrawer(); return; }
     case I_IMPGO: {
@@ -2351,24 +2564,24 @@ static void act(Item it) {  // by value: the list is rebuilt while handling
     case I_FS: C.startFs ^= 1; break;
     case I_HIDE: C.autohide ^= 1; break;
     case I_AWAKE: C.awake ^= 1; applyAwake(); break;
-    case I_DESK: C.desk ^= 1; saveConfig(); if (g_fs) { setFullscreen(false); setFullscreen(true); } invalidateAll(); return;
+    case I_DESK: C.desk ^= 1; saveConfig(); if (g_fs) { setFullscreen(false); setFullscreen(true); if (!g_drawer) { setDrawer(true); openPart(S_DESK); } } invalidateAll(); return;
     case I_SECT: openPart(it.arg); return;
     case I_SCREEN: PostMessageW(W, WM_APP_DOCK, DK_SCREENS, C.dockScreens ^ it.arg); return;
-    case I_DPIN: PostMessageW(W, WM_APP_DOCK, DK_PIN, 0); return;
+    case I_DPIN: if (it.arg != dockMode()) PostMessageW(W, WM_APP_DOCK, DK_PIN, 1 + it.arg); return;
+    case I_WIN: C.winKey ^= 1; applyDock(); saveConfig(); invalidateDrawer(); return;
     case I_DMAG: PostMessageW(W, WM_APP_DOCK, DK_MAGNIFY, 0); return;
-    case I_DSIZE: PostMessageW(W, WM_APP_DOCK, DK_SIZE, DOCKSIZE[it.arg]); return;
     case I_ISLE: C.isle = it.arg; applyDock(); saveConfig(); invalidateDrawer(); return;
     case I_ISLEAT: C.isleCorner = it.arg; applyDock(); saveConfig(); invalidateDrawer(); return;
     case I_BOOT: startupSet(!startupOn()); g_boot = startupOn(); invalidateDrawer(); return;
     case I_GO: setDrawer(false); if (g_desk) leaveDesk(); else { setFullscreen(false); setFullscreen(true); } return;
     case I_UPDATE:
-        updateClick(W, g_desk);
+        updateClick(g_sw ? g_sw : W, g_desk);
         invalidateDrawer();
         return;
     case I_RESET: {  // the dock has its own menu and stays as it is
         const Config old = C;
         C = Config();
-        C.desk = old.desk; C.dockSize = old.dockSize; C.magnify = old.magnify; C.dockHide = old.dockHide; C.dockScreens = old.dockScreens; C.isle = old.isle; C.isleCorner = old.isleCorner;
+        C.desk = old.desk; C.dockSize = old.dockSize; C.dockPin = old.dockPin; C.magnify = old.magnify; C.dockHide = old.dockHide; C.dockBar = old.dockBar; C.dockScreens = old.dockScreens; C.dockHome = old.dockHome; C.isle = old.isle; C.isleCorner = old.isleCorner; C.winKey = old.winKey;
         iconSizes(); redrawItems(); placeItems(); toolLengths(C.focusMin, C.breakMin, C.longMin); clearCards(); applyAwake(); applyNotif(); applyMedia(); saveConfig(); refresh(true); return;
     }
     default: return;
@@ -2380,7 +2593,7 @@ static void act(Item it) {  // by value: the list is rebuilt while handling
 static bool clickable(Kind k) { return k == K_SELECT || k == K_SLIDER || k == K_COLOR || k == K_SWATCH || k == K_POS || k == K_CORNER || k == K_SEG || k == K_TOGGLE || k == K_BUTTON || k == K_GHOST || k == K_SECT; }
 static int hitItem(float x, float y) {
     if (x >= dX() + dW() - 47 && x < dX() + dW() - 17 && y >= 26 && y < 56) return -2;
-    if (y < 12 + HEAD || y > vh() - 14) return -1;
+    if (y < 12 + HEAD || y > dH() - 14) return -1;
     for (size_t i = 0; i < g_items.size(); i++) {
         auto& it = g_items[i];
         if (clickable(it.kind) && x >= it.x && x < it.x + it.w && y >= it.y && y < it.y + it.h) return (int)i;
@@ -2398,6 +2611,32 @@ static Card* hitCard(float x, float y) {
     return 0;
 }
 
+// The mouse in the settings, in the main window or in their own.
+static bool drawerMove(float x, float y) {
+    if (!g_drawer) return false;
+    float ty, th;
+    if (g_dragId) { for (auto& it : g_items) if (it.kind == K_SLIDER && it.id == g_dragId) { slideTo(Item(it), x, false); break; } }
+    else if (g_dragBar >= 0) { if (scrollThumb(ty, th)) { g_scroll = max(0.f, min(maxScroll(), (y - g_dragBar - 12 - HEAD) / (bodyH() - th) * maxScroll())); invalidateDrawer(); } }
+    else if (const int h = hitItem(x, y); h != g_hover) { g_hover = h; invalidateDrawer(); }
+    return true;
+}
+static bool drawerDown(float x, float y, HWND w) {
+    if (!g_drawer) return false;
+    if (x < dX() || y < 12 || y > dH() - 12 || x > dX() + dW()) { setDrawer(false); return true; }
+    float ty, th;
+    if (x > dX() + dW() - 12 && scrollThumb(ty, th) && y >= ty && y <= ty + th) { g_dragBar = (int)(y - ty); SetCapture(w); return true; }
+    const int h = hitItem(x, y);
+    if (h == -2) setDrawer(false);
+    else if (h >= 0 && g_items[h].kind == K_SLIDER) { g_dragId = g_items[h].id; SetCapture(w); slideTo(Item(g_items[h]), x, false); }
+    else if (h >= 0) act(g_items[h]);
+    return true;
+}
+static void drawerUp(float x) {
+    if (g_dragId) { for (auto& it : g_items) if (it.kind == K_SLIDER && it.id == g_dragId) { slideTo(Item(it), x, true); break; } }
+    if (g_dragId || g_dragBar >= 0) { g_dragId = 0; g_dragBar = -1; ReleaseCapture(); invalidateDrawer(); }
+}
+static void drawerWheel(int by) { closeList(); g_scroll = max(0.f, min(maxScroll(), g_scroll - by * .6f)); invalidateDrawer(); }
+
 static void onMove(float x, float y) {
     static float lx = -1, ly = -1;
     if (x == lx && y == ly) return;  // Windows also sends "moves" when nothing moved
@@ -2405,25 +2644,28 @@ static void onMove(float x, float y) {
     static ULONGLONG last;
     ULONGLONG now = GetTickCount64();
     if (g_idle || now - last > 250) { last = now; wake(); }
-    if (g_dragId) { for (auto& it : g_items) if (it.kind == K_SLIDER && it.id == g_dragId) { slideTo(Item(it), x, false); break; } return; }
-    if (g_dragBar >= 0) {
-        float ty, th;
-        if (scrollThumb(ty, th)) { g_scroll = max(0.f, min(maxScroll(), (y - g_dragBar - 12 - HEAD) / (bodyH() - th) * maxScroll())); invalidateDrawer(); }
+    if (!g_sw && drawerMove(x, y)) return;
+    if (g_seek >= 0) { seekTo(x); return; }
+    if (g_band) {
+        auto spot = [] { const Box b = bandBox(); invalidate(b.x - 2, b.y - 2, b.w + 4, b.h + 4); };
+        spot(); g_mx = max(0.f, min(vw(), x)); g_my = max(0.f, min(vh(), y)); spot();
+        const Box b = bandBox();
+        for (int k = 0; k < (int)items().size(); k++) {
+            DeskItem& i = items()[k];
+            if (i.sc < 0) continue;
+            const Box c = cellBox(i.sc, i.sr);
+            const bool in = c.x + 10 < b.x + b.w && c.x + c.w - 10 > b.x && c.y + 8 < b.y + b.h && c.y + c.h - 8 > b.y, on = in != i.was;  // with Ctrl the box turns around what was selected before
+            if (on != i.on) { i.on = on; invalidateItem(k); }
+        }
         return;
     }
-    if (g_seek >= 0) { seekTo(x); return; }
     if (g_dragIt >= 0) {
         if (!g_dragging && fabsf(x - g_mx) + fabsf(y - g_my) < 6) return;
-        auto spot = [] { invalidate(g_mx - g_ox - 10, g_my - g_oy - 10, IW + 20, IH + 20); };
-        if (!g_dragging) { g_dragging = true; invalidateItem(g_dragIt); }
+        auto spot = [] { const DeskItem& a = items()[g_dragIt]; for (auto& i : items()) if (i.on && i.sc >= 0) invalidate(g_mx - g_ox - 10 + (i.sc - a.sc) * IW, g_my - g_oy - 10 + (i.sr - a.sr) * IH, IW + 20, IH + 20); };
+        if (!g_dragging) { g_dragging = true; for (int k = 0; k < (int)items().size(); k++) if (items()[k].on) invalidateItem(k); }
         spot(); g_mx = x; g_my = y; spot();
         g_hoverTab = hitPage(x, y);
         invalidateStrip();
-        return;
-    }
-    if (g_drawer) {
-        int h = hitItem(x, y);
-        if (h != g_hover) { g_hover = h; invalidateDrawer(); }
         return;
     }
     int b = hitBtn(x, y);
@@ -2438,21 +2680,20 @@ static void onMove(float x, float y) {
     if (k != g_hoverIt) { invalidateItem(g_hoverIt); g_hoverIt = k; invalidateItem(k); }
 }
 
+static void endBand() {
+    if (!g_band) return;
+    g_band = false;
+    const Box b = bandBox();
+    invalidate(b.x - 2, b.y - 2, b.w + 4, b.h + 4);
+    g_sel = -1;
+    for (int k = (int)items().size(); k--;) if (items()[k].on) g_sel = k;
+}
 static void onDown(float x, float y) {
     wake();
     if (g_list) { closeList(); return; }
     closeEdit(true);
-    if (g_drawer) {
-        if (x < dX() || y < 12 || y > vh() - 12 || x > dX() + dW()) { setDrawer(false); return; }
-        float ty, th;
-        if (x > dX() + dW() - 12 && scrollThumb(ty, th) && y >= ty && y <= ty + th) { g_dragBar = (int)(y - ty); SetCapture(W); return; }
-        int h = hitItem(x, y);
-        if (h == -2) { setDrawer(false); return; }
-        if (h < 0) return;
-        if (g_items[h].kind == K_SLIDER) { g_dragId = g_items[h].id; SetCapture(W); slideTo(Item(g_items[h]), x, false); return; }
-        act(g_items[h]);
-        return;
-    }
+    if (g_sw) setDrawer(false);        // a click on the desktop
+    if (drawerDown(x, y, W)) return;
     int btn = hitBtn(x, y);
     switch (btn) {
     case B_TOOLS: toolMenu(); return;
@@ -2480,12 +2721,23 @@ static void onDown(float x, float y) {
     int tab = hitPage(x, y);
     if (tab >= 0) { if (tab == (int)g_pages.size()) newPage(); else setPage(tab); return; }
     int k = hitDesk(x, y);
-    if (k != g_sel) { invalidateItem(g_sel); g_sel = k; invalidateItem(k); }
     static ULONGLONG last;
     static int lastId;
-    if (k < 0) { lastId = 0; return; }
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (k < 0) {
+        lastId = 0;
+        if (!ctrl) pick(-1);
+        if (g_view) return;
+        for (auto& i : items()) i.was = i.on;
+        g_band = true; g_bx = g_mx = x; g_by = g_my = y;
+        SetCapture(W);
+        return;
+    }
+    if (ctrl) { items()[k].on ^= 1; g_sel = items()[k].on ? k : -1; for (int i = 0; g_sel < 0 && i < (int)items().size(); i++) if (items()[i].on) g_sel = i; lastId = 0; invalidateItem(k); return; }
+    g_pickUp = items()[k].on && picked() > 1;
+    if (g_pickUp) g_sel = k; else pick(k);
     ULONGLONG now = GetTickCount64();
-    if (lastId == items()[k].id && now - last <= GetDoubleClickTime()) { lastId = 0; deskOpen(items()[k].path, 0); return; }
+    if (lastId == items()[k].id && now - last <= GetDoubleClickTime()) { lastId = 0; pick(k); deskOpen(items()[k].path, 0); return; }
     last = now; lastId = items()[k].id;
     Box b = cellBox(items()[k].sc, items()[k].sr);
     g_dragIt = k; g_mx = x; g_my = y; g_ox = x - b.x; g_oy = y - b.y;
@@ -2528,12 +2780,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_UPDATE: if (updateDone(l)) { DestroyWindow(h); return 0; } if (g_drawer) invalidateDrawer(); return 0;
     case WM_APP_DOCK:
         if (!g_desk) return 0;
-        if (w == DK_LEAVE) leaveDesk();
+        if (w == DK_LEAVE && l) setFullscreen(false);  // it goes on as a window
+        else if (w == DK_LEAVE) leaveDesk();
         else if (w == DK_CLOSE) DestroyWindow(h);
-        else if (w == DK_PIN) { C.dockHide ^= 1; applyDock(); onResize(); saveConfig(); if (g_drawer) invalidateDrawer(); }
-        else if (w == DK_SETTINGS) { if (!g_drawer) { setDrawer(true); openPart(S_DOCK); } else if (l) setDrawer(false); }
+        else if (w == DK_PIN) { if (l < 1 || l > 3) C.dockHide ^= 1; else { C.dockHide = l == 1; if (l > 1) C.dockBar = l == 3; } applyDock(); onResize(); saveConfig(); if (g_drawer) invalidateDrawer(); }
+        else if (w == DK_SETTINGS) {
+            const bool same = g_sw && l && (HMONITOR)l == g_swOn;  // asked again on the same screen: it closes
+            if (g_sw && (same || l)) setDrawer(false);
+            if (!same && !g_drawer) { setDrawer(true, (HMONITOR)l); openPart(S_DOCK); }
+        }
         else if (w == DK_MAGNIFY) { C.magnify ^= 1; applyDock(); saveConfig(); }
-        else if (w == DK_SIZE) { C.dockSize = max(30, min(64, (int)l)); applyDock(); onResize(); saveConfig(); }
+        else if (w == DK_SIZE) { (C.dockHide || !C.dockBar ? C.dockSize : C.dockPin) = max(24, min(72, (int)l)); applyDock(); onResize(); saveConfig(); }
         else if (w == DK_SCREENS) { C.dockScreens = (int)l & 0xFFFF; applyDock(); coverScreens(true); deskLayer(dockRaised() != 0); saveConfig(); }
         else if (w == DK_TOP || w == DK_LOW) deskLayer(w == DK_TOP);
         if (g_drawer && w >= DK_MAGNIFY) invalidateDrawer();
@@ -2559,7 +2816,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_ACTIVATE: if (g_fs) invalidate(0, 0, vw(), 46); break;
     case WM_NCHITTEST: {
         LRESULT r = DefWindowProcW(h, m, w, l);
-        if (r != HTCLIENT || g_fs || g_drawer) return r;
+        if (r != HTCLIENT || g_fs || inside()) return r;
         POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
         ScreenToClient(h, &p);
         if (p.y < 6 * S && !IsZoomed(h)) return p.x < 12 * S ? HTTOPLEFT : p.x > cw - 12 * S ? HTTOPRIGHT : HTTOP;
@@ -2584,32 +2841,33 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_hoverTool >= 0) { g_hoverTool = -1; invalidateTools(); }
         if (g_hoverTab >= 0) { g_hoverTab = -1; invalidateStrip(); }
         if (g_hoverIt >= 0) { invalidateItem(g_hoverIt); g_hoverIt = -1; }
-        if (g_drawer && g_hover != -1 && !g_dragId) { g_hover = -1; invalidateDrawer(); }
+        if (inside() && g_hover != -1 && !g_dragId) { g_hover = -1; invalidateDrawer(); }
         return 0;
     case WM_LBUTTONDOWN: onDown(GET_X_LPARAM(l) / S, GET_Y_LPARAM(l) / S); return 0;
     case WM_RBUTTONUP: {
         float x = GET_X_LPARAM(l) / S, y = GET_Y_LPARAM(l) / S;
         wake();
         closeEdit(true);
+        if (g_sw) setDrawer(false);
         if (Card* c = g_drawer ? 0 : hitCard(x, y)) { dismiss(c); return 0; }
-        if (!g_drawer && !g_list && g_dragIt < 0 && hitBtn(x, y) < 0 && !hitCard(x, y) && hitTool(x, y) < 0 && hitPlayer(x, y) < 0) deskMenu(x, y);
+        if (!g_drawer && !g_list && g_dragIt < 0 && !g_band && hitBtn(x, y) < 0 && !hitCard(x, y) && hitTool(x, y) < 0 && hitPlayer(x, y) < 0) deskMenu(x, y);
         return 0;
     }
     case WM_DROPFILES: onDrop((HDROP)w); return 0;
     case WM_APP_ICON: { DeskIcon* t = (DeskIcon*)l; onIcon(*t); delete t; return 0; }
     case WM_APP_EDITDONE: closeEdit(w != 0); return 0;
     case WM_LBUTTONUP:
-        if (g_dragIt >= 0) { if (g_dragging) dropItem(GET_X_LPARAM(l) / S, GET_Y_LPARAM(l) / S); g_dragIt = -1; ReleaseCapture(); }
+        if (g_band) { endBand(); ReleaseCapture(); }
+        if (g_dragIt >= 0) { if (g_dragging) dropItem(GET_X_LPARAM(l) / S, GET_Y_LPARAM(l) / S); else if (g_pickUp) pick(g_dragIt); g_dragIt = -1; ReleaseCapture(); }
         if (g_seek >= 0) { endSeek(true); ReleaseCapture(); }
-        if (g_dragId) { for (auto& it : g_items) if (it.kind == K_SLIDER && it.id == g_dragId) { slideTo(Item(it), GET_X_LPARAM(l) / S, true); break; } }
-        if (g_dragId || g_dragBar >= 0) { g_dragId = 0; g_dragBar = -1; ReleaseCapture(); invalidateDrawer(); }
+        drawerUp(GET_X_LPARAM(l) / S);
         return 0;
-    case WM_CAPTURECHANGED: if (g_dragIt >= 0) { g_dragIt = -1; g_dragging = false; g_hoverTab = -1; invalidateAll(); } endSeek(false); if (g_dragId || g_dragBar >= 0) { g_dragId = 0; g_dragBar = -1; saveConfig(); } return 0;
+    case WM_CAPTURECHANGED: endBand(); if (g_dragIt >= 0) { g_dragIt = -1; g_dragging = false; g_hoverTab = -1; invalidateAll(); } endSeek(false); if (!g_sw && (g_dragId || g_dragBar >= 0)) { g_dragId = 0; g_dragBar = -1; saveConfig(); } return 0;
     case WM_MOUSEWHEEL:
         wake();
-        if (g_drawer) { closeList(); g_scroll = max(0.f, min(maxScroll(), g_scroll - GET_WHEEL_DELTA_WPARAM(w) * .6f)); invalidateDrawer(); }
+        if (inside()) drawerWheel(GET_WHEEL_DELTA_WPARAM(w));
         else if (g_view == V_STOPWATCH && g_lapBox.h > 0) { g_lapTop = max(0, min((int)toolLaps().size() - (int)(g_lapBox.h / LAPH), g_lapTop + (GET_WHEEL_DELTA_WPARAM(w) < 0 ? 1 : -1))); invalidateTools(); }
-        else if (POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; g_pages.size() > 1 && g_dragIt < 0 && ScreenToClient(h, &p) && ((LOWORD(w) & MK_CONTROL) || (p.y / S >= vh() - STRIP && p.y / S < vh()))) {  // over the tabs, or with Ctrl; touchpads send many small steps
+        else if (POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; g_pages.size() > 1 && g_dragIt < 0 && !g_band && ScreenToClient(h, &p) && ((LOWORD(w) & MK_CONTROL) || (p.y / S >= vh() - STRIP && p.y / S < vh()))) {  // over the tabs, or with Ctrl; touchpads send many small steps
             static int sum;
             static ULONGLONG last;
             ULONGLONG now = GetTickCount64();
@@ -2625,7 +2883,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             POINT p;
             GetCursorPos(&p); ScreenToClient(h, &p);
             float x = p.x / S, y = p.y / S;
-            bool hand = g_drawer ? hitItem(x, y) != -1 : hitBtn(x, y) >= 0 || hitCard(x, y) || hitTool(x, y) >= 0 || hitPlayer(x, y) >= 0 || hitPage(x, y) >= 0;
+            bool hand = inside() ? hitItem(x, y) != -1 : hitBtn(x, y) >= 0 || hitCard(x, y) || hitTool(x, y) >= 0 || hitPlayer(x, y) >= 0 || hitPage(x, y) >= 0;
             SetCursor(LoadCursorW(0, hand ? IDC_HAND : IDC_ARROW));
             return TRUE;
         }
@@ -2635,10 +2893,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == VK_F11) setFullscreen(!g_fs);
         else if (g_ringing && w == VK_ESCAPE) toolDo(A_STOP, 0);
         else if (w == VK_F5 && !g_drawer) iconsAgain();
+        else if (w == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) && !g_view && !g_drawer && g_dragIt < 0 && !g_band) pickAll();
         else if (w == 'V' && (GetKeyState(VK_CONTROL) & 0x8000) && !g_view && !g_drawer && g_dragIt < 0) pasteFiles(-1, -1);
         else if (w >= '1' && w <= '9' && (GetKeyState(VK_CONTROL) & 0x8000) && !g_drawer) setPage((int)w - '1');
-        else if (!g_view && !g_drawer && g_dragIt < 0 && g_sel >= 0 && g_sel < (int)items().size() && !(l & (1 << 30)) && (w == VK_RETURN || w == VK_F2 || w == VK_DELETE)) {
-            if (w == VK_RETURN) deskOpen(items()[g_sel].path, 0); else if (w == VK_F2) rename(g_sel); else removeItem(g_sel);
+        else if (!g_view && !g_drawer && g_dragIt < 0 && !g_band && g_sel >= 0 && g_sel < (int)items().size() && !(l & (1 << 30)) && (w == VK_RETURN || w == VK_F2 || w == VK_DELETE)) {
+            if (w == VK_RETURN) openPicked(); else if (w == VK_F2) rename(g_sel); else removePicked();
         }
         else if (g_view && !g_drawer && w != VK_ESCAPE && !((l & (1 << 30)) && w != VK_BACK) && !(GetKeyState(VK_CONTROL) & 0x8000)) {
             size_t laps = toolLaps().size();
@@ -2646,7 +2905,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (toolKey(g_view, w)) { if (rang) hush(); if (toolLaps().size() != laps) g_lapTop = 0; saveConfig(); toolRefresh(); }
             else if (g_media.active && (w == VK_LEFT || w == VK_RIGHT) && playerCan(w == VK_LEFT ? MC_PREV : MC_NEXT)) mediaCommand(w == VK_LEFT ? MC_PREV : MC_NEXT);
         }
-        else if (w == VK_ESCAPE) { if (g_drawer) setDrawer(false); else if (g_view) setView(V_CLOCK); else if (g_fs && !g_desk) setFullscreen(false); }
+        else if (w == VK_ESCAPE) { if (g_drawer) setDrawer(false); else if (!g_view && picked()) pick(-1); else if (g_view) setView(V_CLOCK); else if (g_fs && !g_desk) setFullscreen(false); }
         else if (g_media.active && !(l & (1 << 30)) && (w == VK_SPACE || w == VK_LEFT || w == VK_RIGHT)) {  // not while a key is held down
             int c = w == VK_SPACE ? MC_TOGGLE : w == VK_LEFT ? MC_PREV : MC_NEXT;
             if (playerCan(c)) mediaCommand(c);
@@ -2660,7 +2919,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case TM_VIS: visTick(); break;
         case TM_IDLE:
             KillTimer(h, TM_IDLE);
-            if ((C.autohide || C.media == MP_AUTO) && !g_drawer && !g_idle) {
+            if ((C.autohide || C.media == MP_AUTO) && !inside() && !g_idle) {
                 g_idle = true; g_hoverBtn = -1; startAnim();
                 POINT p; GetCursorPos(&p);
                 if (C.autohide && !g_desk && WindowFromPoint(p) == h) SetCursor(0);
@@ -2682,8 +2941,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_TIMECHANGE: case WM_POWERBROADCAST: checkTools(); if (m == WM_TIMECHANGE) { toolClockChanged(); toolRefresh(); } break;
     case WM_DISPLAYCHANGE:
+        if (g_sw) setDrawer(false);
         if (g_fs) fit();
-        if (g_desk) { dockMoved(); coverScreens(true); onResize(); }
+        if (g_desk) { dockMoved(); keepScreens(); coverScreens(true); onResize(); }
         break;
     case WM_DPICHANGED: {
         S = HIWORD(w) / 96.f;
@@ -2779,6 +3039,7 @@ static LONG WINAPI onCrash(EXCEPTION_POINTERS* e) {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     if (const wchar_t* g = wcsstr(args, L"--guard ")) return dockGuard(wcstoul(g + 8, 0, 10), env(L"APPDATA") + L"\\PortableDesktop");
     if (wcsstr(args, L"--probe")) return 0;                // the version before this one asks if it runs
+    if (wcsstr(args, L"--location-on")) return panelLocationOn();  // with administrator rights, see placeThread()
     const bool desktop = wcsstr(args, L"--desktop") != 0;  // started together with Windows
     g_quiet = wcsstr(args, L"--quiet") != 0;               // whatever has the focus keeps it
     SetUnhandledExceptionFilter(onCrash);

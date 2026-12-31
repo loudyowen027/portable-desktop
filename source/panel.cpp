@@ -13,9 +13,12 @@
 #include <winstring.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <devicetopology.h>
 #include <wlanapi.h>
 #include <netlistmgr.h>
 #include <setupapi.h>
+#include <devquery.h>
+#include <shellapi.h>
 #include <physicalmonitorenumerationapi.h>
 #include <highlevelmonitorconfigurationapi.h>
 #include <math.h>
@@ -23,7 +26,7 @@
 using std::min; using std::max;
 #undef small
 
-enum { WM_P_APPS = WM_APP + 50, WM_P_RADIO, WM_P_WLAN, WM_P_BT, WM_P_LIGHT };  // answers from the threads, lParam = the data
+enum { WM_P_APPS = WM_APP + 50, WM_P_RADIO, WM_P_WLAN, WM_P_BT, WM_P_LIGHT, WM_P_NEAR, WM_P_PLACE };  // answers from the threads, lParam = the data
 static HWND g_msg;            // receives them, also while no panel is open
 static HMONITOR g_on;
 
@@ -46,19 +49,21 @@ struct RInfo : IInspectable { SKIP(1) M(get_Status)(int*) = 0; };
 struct RRadio : IInspectable { M(SetStateAsync)(int, RAsync**) = 0; SKIP(1) SKIP(2) M(get_State)(int*) = 0; M(get_Name)(HSTRING*) = 0; M(get_Kind)(int*) = 0; };
 struct RList : IInspectable { M(GetAt)(UINT32, RRadio**) = 0; M(get_Size)(UINT32*) = 0; };
 struct RStatics : IInspectable { M(GetRadiosAsync)(RAsync**) = 0; SKIP(1) SKIP(2) M(RequestAccessAsync)(RAsync**) = 0; };
+struct WStatics : IInspectable { SKIP(1) SKIP(2) SKIP(3) M(RequestAccessAsync)(RAsync**) = 0; };  // Windows.Devices.WiFi
 #undef SKIP
+static const GUID ID_WStatics = { 0xda25fddd, 0xd24c, 0x43e3, { 0xaa, 0xbd, 0xc4, 0x65, 0x9f, 0x73, 0x0f, 0x99 } };
 static const GUID ID_RStatics = { 0x5fb6a12e, 0x67cb, 0x46ae, { 0xaa, 0xe9, 0x65, 0x91, 0x9f, 0x86, 0xef, 0xf4 } };
 static const GUID ID_RInfo = { 0x00000036, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 enum { R_WIFI = 1, R_BT = 3 };           // RadioKind
 struct Radios { int wifi = 0, bt = 0; };  // 0 = there is none, 1 = on, 2 = off, 3 = switched off elsewhere
 static Radios g_radio;
 
-static bool finish(RAsync* op, void* out) {
+static bool finish(RAsync* op, void* out, DWORD ms = 6000) {
     if (!op) return false;
     RInfo* i = 0;
     int st = 0;
     if (SUCCEEDED(op->QueryInterface(ID_RInfo, (void**)&i)) && i) {
-        for (ULONGLONG t = GetTickCount64(); SUCCEEDED(i->get_Status(&st)) && !st && GetTickCount64() - t < 6000;) Sleep(5);
+        for (ULONGLONG t = GetTickCount64(); SUCCEEDED(i->get_Status(&st)) && !st && GetTickCount64() - t < ms;) Sleep(5);
         i->Release();
     }
     const bool ok = st == 1 && SUCCEEDED(op->GetResults(out));
@@ -103,8 +108,11 @@ static DWORD WINAPI radioThread(void* v) {  // v = 0: only look; otherwise kind 
 }
 
 // ================================================================ Wi-Fi networks
-struct Net { wstr name, profile; int signal; bool lock, on; };
-struct Wlan { bool denied = false, up = false; wstr name; std::vector<Net> list; };
+enum { NK_OTHER, NK_OPEN, NK_WPA2, NK_WPA3, NK_ENT, NK_ENT3 };  // how a network lets new devices in; NK_ENT = with a user name (802.1X); NK_OTHER = Windows has to ask
+static bool byUser(int kind) { return kind == NK_ENT || kind == NK_ENT3; }
+struct Net { wstr name, profile; int signal; bool lock, on; int kind; std::string raw; };  // raw = its name as it is sent
+struct Wlan { bool denied = false, up = false, tried = false, failed = false; wstr name; std::vector<Net> list; };  // tried = the answer to a try to connect
+struct Join { wstr name, profile, key; int kind; std::string raw; wstr user, host; };  // no profile = a new network; host = the server that may ask for the password
 static Wlan g_wlan;
 
 static wstr netName(const GUID& adapter) {  // works without the location permission
@@ -127,33 +135,121 @@ static wstr netName(const GUID& adapter) {  // works without the location permis
     m->Release();
     return o;
 }
-static DWORD WINAPI wlanThread(void* v) {  // v = name of a saved network to connect to, or 0
+static wstr xmlText(const wstr& t) {
+    wstr o;
+    for (wchar_t c : t) if (c == '&') o += L"&amp;"; else if (c == '<') o += L"&lt;"; else if (c == '>') o += L"&gt;"; else o += c;
+    return o;
+}
+// The sign-in of schools and companies: PEAP with a user name and a password. The server that asks for them always has to show a
+// certificate, or anyone could copy the name of the network and collect passwords. With the name of the server, Windows checks it
+// quietly against the authorities it trusts; without it, Windows asks the user about a server it does not know.
+#define EAPNS L"http://www.microsoft.com/provisioning/"
+static wstr peapXml(const wstr& host) {
+    wstr names, dots;
+    for (wchar_t c : host) { if (c == '.') dots += '\\'; dots += c; }
+    if (!host.empty()) names = host + L";^.*\\." + dots + L"$";  // the name itself, or anything below it
+    return L"<EAPConfig><EapHostConfig xmlns=\"" EAPNS L"EapHostConfig\"><EapMethod><Type xmlns=\"" EAPNS L"EapCommon\">25</Type><VendorId xmlns=\"" EAPNS L"EapCommon\">0</VendorId><VendorType xmlns=\"" EAPNS L"EapCommon\">0</VendorType><AuthorId xmlns=\"" EAPNS L"EapCommon\">0</AuthorId></EapMethod>"
+        L"<Config xmlns=\"" EAPNS L"EapHostConfig\"><Eap xmlns=\"" EAPNS L"BaseEapConnectionPropertiesV1\"><Type>25</Type><EapType xmlns=\"" EAPNS L"MsPeapConnectionPropertiesV1\"><ServerValidation><DisableUserPromptForServerValidation>" + wstr(host.empty() ? L"false" : L"true") +
+        L"</DisableUserPromptForServerValidation><ServerNames>" + xmlText(names) + L"</ServerNames></ServerValidation><FastReconnect>true</FastReconnect><InnerEapOptional>false</InnerEapOptional>"
+        L"<Eap xmlns=\"" EAPNS L"BaseEapConnectionPropertiesV1\"><Type>26</Type><EapType xmlns=\"" EAPNS L"MsChapV2ConnectionPropertiesV1\"><UseWinLogonCredentials>false</UseWinLogonCredentials></EapType></Eap>"
+        L"<EnableQuarantineChecks>false</EnableQuarantineChecks><RequireCryptoBinding>false</RequireCryptoBinding><PeapExtensions><PerformServerValidation xmlns=\"" EAPNS L"MsPeapConnectionPropertiesV2\">true</PerformServerValidation><AcceptServerName xmlns=\"" EAPNS L"MsPeapConnectionPropertiesV2\">" + (host.empty() ? L"false" : L"true") + L"</AcceptServerName></PeapExtensions></EapType></Eap></Config></EapHostConfig></EAPConfig>";
+}
+static wstr userXml(const Join& j) {  // DOMAIN\name is taken apart
+    const size_t cut = j.user.find('\\');
+    const wstr name = cut == wstr::npos ? j.user : j.user.substr(cut + 1), domain = cut == wstr::npos ? L"" : j.user.substr(0, cut);
+    return L"<?xml version=\"1.0\"?><EapHostUserCredentials xmlns=\"" EAPNS L"EapHostUserCredentials\" xmlns:eapCommon=\"" EAPNS L"EapCommon\" xmlns:baseEap=\"" EAPNS L"BaseEapMethodUserCredentials\"><EapMethod><eapCommon:Type>25</eapCommon:Type><eapCommon:AuthorId>0</eapCommon:AuthorId></EapMethod>"
+        L"<Credentials xmlns:baseEap=\"" EAPNS L"BaseEapUserPropertiesV1\" xmlns:MsPeap=\"" EAPNS L"MsPeapUserPropertiesV1\" xmlns:MsChapV2=\"" EAPNS L"MsChapV2UserPropertiesV1\"><baseEap:Eap><baseEap:Type>25</baseEap:Type><MsPeap:EapType><MsPeap:RoutingIdentity></MsPeap:RoutingIdentity><baseEap:Eap><baseEap:Type>26</baseEap:Type><MsChapV2:EapType><MsChapV2:Username>"
+        + xmlText(name) + L"</MsChapV2:Username><MsChapV2:Password>" + xmlText(j.key) + L"</MsChapV2:Password><MsChapV2:LogonDomain>" + xmlText(domain) + L"</MsChapV2:LogonDomain></MsChapV2:EapType></baseEap:Eap></MsPeap:EapType></baseEap:Eap></Credentials></EapHostUserCredentials>";
+}
+static wstr profileXml(const Join& j) {  // what Windows keeps about a network
+    wstr hex;
+    for (unsigned char c : j.raw) { hex += L"0123456789ABCDEF"[c >> 4]; hex += L"0123456789ABCDEF"[c & 15]; }
+    const bool open = j.kind == NK_OPEN;
+    wstr x = L"<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>" + xmlText(j.name) + L"</name><SSIDConfig><SSID><hex>" + hex + L"</hex></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>" + (open ? L"manual" : L"auto") + L"</connectionMode><MSM><security><authEncryption><authentication>";
+    x += j.kind == NK_ENT ? L"WPA2</authentication><encryption>AES" : j.kind == NK_ENT3 ? L"WPA3ENT</authentication><encryption>AES" : open ? L"open</authentication><encryption>none" : j.kind == NK_WPA3 ? L"WPA3SAE</authentication><encryption>AES" : L"WPA2PSK</authentication><encryption>AES";
+    x += L"</encryption><useOneX>" + wstr(byUser(j.kind) ? L"true" : L"false") + L"</useOneX></authEncryption>";
+    if (byUser(j.kind)) x += L"<OneX xmlns=\"http://www.microsoft.com/networking/OneX/v1\"><cacheUserData>true</cacheUserData><authMode>user</authMode>" + peapXml(j.host) + L"</OneX>";
+    else if (!open) x += L"<sharedKey><keyType>" + wstr(j.key.size() == 64 ? L"networkKey" : L"passPhrase") + L"</keyType><protected>false</protected><keyMaterial>" + xmlText(j.key) + L"</keyMaterial></sharedKey>";
+    return x + L"</security></MSM></WLANProfile>";
+}
+static int stateOf(HANDLE h, const GUID& g) {
+    WLAN_INTERFACE_INFO_LIST* is = 0;
+    int state = wlan_interface_state_not_ready;
+    if (!SYS("wlanapi.dll", WlanEnumInterfaces)(h, 0, &is) && is) {
+        for (DWORD i = 0; i < is->dwNumberOfItems; i++) if (IsEqualGUID(is->InterfaceInfo[i].InterfaceGuid, g)) state = is->InterfaceInfo[i].isState;
+        SYS("wlanapi.dll", WlanFreeMemory)(is);
+    }
+    return state;
+}
+static bool isUp(HANDLE h, const GUID& g) { return stateOf(h, g) == wlan_interface_state_connected; }
+static wstr profileNow(HANDLE h, const GUID& g, bool& known) {  // Windows only tells when apps may use the location
+    WLAN_CONNECTION_ATTRIBUTES* a = 0;
+    DWORD n = 0;
+    wstr o;
+    const DWORD e = SYS("wlanapi.dll", WlanQueryInterface)(h, &g, wlan_intf_opcode_current_connection, 0, &n, (void**)&a, 0);
+    known = e != ERROR_ACCESS_DENIED;
+    if (!e && a) { if (a->isState == wlan_interface_state_connected) o = a->strProfileName; SYS("wlanapi.dll", WlanFreeMemory)(a); }
+    return o;
+}
+static bool join(HANDLE h, const GUID& g, const Join& j) {
+    const wstr to = j.profile.empty() ? j.name : j.profile, before = netName(g);
+    if (j.profile.empty()) {
+        wstr x = profileXml(j);
+        DWORD why = 0;
+        const DWORD e = SYS("wlanapi.dll", WlanSetProfile)(h, &g, 0, x.c_str(), 0, FALSE, 0, &why);  // never over one that is there
+        SecureZeroMemory(&x[0], x.size() * sizeof(wchar_t));
+        if (e) return false;
+    }
+    const bool sign = byUser(j.kind);
+    if (sign && !j.key.empty()) {  // Windows keeps the user name and the password, for this user only
+        wstr x = userXml(j);
+        const DWORD e = SYS("wlanapi.dll", WlanSetProfileEapXmlUserData)(h, &g, to.c_str(), 0, x.c_str(), 0);
+        SecureZeroMemory(&x[0], x.size() * sizeof(wchar_t));
+        if (e) { if (j.profile.empty()) SYS("wlanapi.dll", WlanDeleteProfile)(h, &g, to.c_str(), 0); return false; }
+    }
+    WLAN_CONNECTION_PARAMETERS p = {};
+    p.wlanConnectionMode = wlan_connection_mode_profile; p.strProfile = to.c_str(); p.dot11BssType = dot11_BSS_type_any;
+    bool ok = false, known = true;
+    if (!SYS("wlanapi.dll", WlanConnect)(h, &g, &p, 0)) {
+        int down = 0;
+        for (int i = 0; i < (sign ? 120 : 30) && !ok && down < 14; i++) {  // up to 15 seconds; a minute if Windows may be asking about the server
+            Sleep(500);
+            const int state = stateOf(h, g);
+            if (state != wlan_interface_state_connected) { if (!sign || state == wlan_interface_state_disconnected) down++; continue; }
+            const wstr now = profileNow(h, g, known), seen = known ? L"" : netName(g);
+            ok = known ? now == to : seen.compare(0, to.size(), to) == 0 || (down && i > 9 && !seen.empty() && seen != before);
+            if (sign && !ok) down++;  // back on another network
+        }
+    }
+    if (!ok && j.profile.empty()) SYS("wlanapi.dll", WlanDeleteProfile)(h, &g, to.c_str(), 0);  // a wrong password is not kept
+    return ok;
+}
+static void* const LOOK = (void*)1;
+static DWORD WINAPI wlanThread(void* v) {  // v = Join: connect to it first; 0 = search and look; LOOK = what the search found so far
     Com com;
-    wstr* to = (wstr*)v;
+    Join* to = v == LOOK ? 0 : (Join*)v;
     Wlan* r = new Wlan;
     HANDLE h = 0;
     DWORD ver = 0;
     WLAN_INTERFACE_INFO_LIST* is = 0;
     auto open = SYS("wlanapi.dll", WlanOpenHandle);
+    r->tried = r->failed = to != 0;
     if (open && !open(2, 0, &ver, &h)) {
         auto freeMem = SYS("wlanapi.dll", WlanFreeMemory); auto list = SYS("wlanapi.dll", WlanGetAvailableNetworkList);
         if (!SYS("wlanapi.dll", WlanEnumInterfaces)(h, 0, &is) && is && is->dwNumberOfItems) {
             const GUID g = is->InterfaceInfo[0].InterfaceGuid;
-            if (to) {
-                WLAN_CONNECTION_PARAMETERS p = {};
-                p.wlanConnectionMode = wlan_connection_mode_profile; p.strProfile = to->c_str(); p.dot11BssType = dot11_BSS_type_any;
-                SYS("wlanapi.dll", WlanConnect)(h, &g, &p, 0);
-                Sleep(3500);
-            } else { SYS("wlanapi.dll", WlanScan)(h, &g, 0, 0, 0); }
-            r->up = is->InterfaceInfo[0].isState == wlan_interface_state_connected;
-            r->name = netName(g);
-            r->up |= !r->name.empty();
+            if (to) r->failed = !join(h, g, *to);
+            else if (v != LOOK) SYS("wlanapi.dll", WlanScan)(h, &g, 0, 0, 0);
+            r->up = isUp(h, g);
+            if (r->up) r->name = netName(g);
             WLAN_AVAILABLE_NETWORK_LIST* l = 0;
             const DWORD e = list(h, &g, 0, 0, &l);
             r->denied = e == ERROR_ACCESS_DENIED;
             if (!e && l) for (DWORD i = 0; i < l->dwNumberOfItems; i++) {
                 const WLAN_AVAILABLE_NETWORK& w = l->Network[i];
-                Net n = { utf16((const char*)w.dot11Ssid.ucSSID, w.dot11Ssid.uSSIDLength), w.strProfileName, (int)w.wlanSignalQuality, w.bSecurityEnabled != 0, (w.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0 };
+                const int a = w.dot11DefaultAuthAlgorithm;
+                Net n = { utf16((const char*)w.dot11Ssid.ucSSID, w.dot11Ssid.uSSIDLength), w.strProfileName, (int)w.wlanSignalQuality, w.bSecurityEnabled != 0, (w.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0,
+                          !w.bSecurityEnabled && a == DOT11_AUTH_ALGO_80211_OPEN ? NK_OPEN : a == DOT11_AUTH_ALGO_RSNA_PSK ? NK_WPA2 : a == 9 ? NK_WPA3 : a == DOT11_AUTH_ALGO_RSNA ? NK_ENT : a == 11 ? NK_ENT3 : NK_OTHER, std::string((const char*)w.dot11Ssid.ucSSID, w.dot11Ssid.uSSIDLength) };  // 9 = WPA3 with a password, 11 = with a user name
                 if (n.name.empty()) continue;
                 if (n.on) r->name = n.name;
                 bool have = false;
@@ -161,23 +257,107 @@ static DWORD WINAPI wlanThread(void* v) {  // v = name of a saved network to con
                 if (!have) r->list.push_back(n);
             }
             if (l) freeMem(l);
-            std::sort(r->list.begin(), r->list.end(), [](const Net& a, const Net& b) { return a.on != b.on ? a.on : a.profile.empty() != b.profile.empty() ? !a.profile.empty() : a.signal > b.signal; });
+            std::stable_sort(r->list.begin(), r->list.end(), [](const Net& a, const Net& b) { return a.on != b.on ? a.on : a.profile.empty() != b.profile.empty() ? !a.profile.empty() : a.signal > b.signal; });
         }
         if (is) freeMem(is);
         SYS("wlanapi.dll", WlanCloseHandle)(h, 0);
     }
+    if (to && !to->key.empty()) SecureZeroMemory(&to->key[0], to->key.size() * sizeof(wchar_t));
     delete to;
     answer(WM_P_WLAN, r);
     return 0;
 }
 
+// Windows tells programs which networks are around only while Location is on: for the PC, for this user, and for desktop apps.
+// The user asks for that with a button. The first of the three needs administrator rights, so Windows asks as well. The other
+// two are kept by Windows in a place of its own: a program can only ask, and only the user can answer, there or in Settings.
+static const wchar_t* const PLACE = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location";
+static bool placeOn(HKEY root) {
+    wchar_t v[16] = L"";
+    DWORD n = sizeof v;
+    return SYS("advapi32.dll", RegGetValueW)(root, PLACE, L"Value", RRF_RT_REG_SZ, 0, v, &n) == ERROR_SUCCESS && !_wcsicmp(v, L"Allow");
+}
+int panelLocationOn() {
+    if (!placeOn(HKEY_LOCAL_MACHINE)) {        // what Settings itself runs for that switch
+        wchar_t dir[MAX_PATH] = L"";
+        GetSystemDirectoryW(dir, MAX_PATH);
+        const wstr exe = wstr(dir) + L"\\SystemSettingsAdminFlows.exe";
+        wstr line = L"\"" + exe + L"\" SetCamSystemGlobal location 1";
+        STARTUPINFOW si = { sizeof si };
+        PROCESS_INFORMATION pi = {};
+        if (CreateProcessW(exe.c_str(), &line[0], 0, 0, FALSE, 0, 0, dir, &si, &pi)) { WaitForSingleObject(pi.hProcess, 8000); CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
+    }
+    return placeOn(HKEY_LOCAL_MACHINE) ? 0 : 1;
+}
+static void placeAsk() {  // Windows shows its question, unless the user has already said no
+    auto get = SYS("combase.dll", RoGetActivationFactory); auto str = SYS("combase.dll", WindowsCreateStringReference);
+    HSTRING_HEADER hd; HSTRING h = 0;
+    static const wchar_t name[] = L"Windows.Devices.WiFi.WiFiAdapter";
+    WStatics* f = 0;
+    if (!get || !str || FAILED(str(name, ARRAYSIZE(name) - 1, &hd, &h)) || FAILED(get(h, ID_WStatics, (void**)&f)) || !f) return;
+    RAsync* op = 0;
+    int may = 0;
+    if (SUCCEEDED(f->RequestAccessAsync(&op))) finish(op, &may, 90000);
+    f->Release();
+}
+static DWORD WINAPI placeThread(void*) {
+    Com com;
+    bool ok = placeOn(HKEY_LOCAL_MACHINE);
+    if (!ok) {
+        wchar_t exe[1024] = L"";
+        GetModuleFileNameW(0, exe, 1024);
+        SHELLEXECUTEINFOW e = { sizeof e };
+        e.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC; e.lpVerb = L"runas"; e.lpFile = exe; e.lpParameters = L"--location-on"; e.nShow = SW_HIDE;
+        if (SYS("shell32.dll", ShellExecuteExW)(&e)) {
+            if (e.hProcess) { WaitForSingleObject(e.hProcess, 30000); CloseHandle(e.hProcess); }
+            ok = placeOn(HKEY_LOCAL_MACHINE);
+        }
+    }
+    if (ok) placeAsk();
+    answer(WM_P_PLACE, new bool(ok));
+    return 0;
+}
+
 // ================================================================ Bluetooth devices
-struct Device { wstr name; bool on; };
+struct Device { wstr name; bool on, audio; GUID box; };  // audio = this PC can connect to it by itself; box = the thing all its parts belong to
+struct Paired { bool tried = false, failed = false; std::vector<Device> list; };
+struct Link { GUID box; bool on; };
 static std::vector<Device> g_bt;
-static DWORD WINAPI btThread(void*) {
+struct KsAsk { GUID set; ULONG id, flags; };
+struct KsControl : IUnknown { M(KsProperty)(KsAsk*, ULONG, void*, ULONG, ULONG*) = 0; };
+static const GUID ID_Ks = { 0x28F54685, 0x06FD, 0x11D2, { 0xB2, 0x7A, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96 } };
+static const GUID KS_BtAudio = { 0x7FA06C40, 0xB8F6, 0x4C7E, { 0x85, 0x56, 0xE8, 0xC3, 0x3A, 0x12, 0xE5, 0x4D } };
+static const GUID CL_Devices = { 0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E } };
+
+// Every Bluetooth headset or speaker Windows knows, with the switch of its driver that connects it.
+template <class F> static void btAudio(F f) {
+    static const PROPERTYKEY BOX = { { 0x8c7ed206, 0x3f8a, 0x4827, { 0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c } }, 2 };
+    IMMDeviceEnumerator* e = 0; IMMDeviceCollection* c = 0;
+    if (FAILED(make(CL_Devices, __uuidof(IMMDeviceEnumerator), (void**)&e)) || !e) return;
+    UINT n = 0;
+    if (SUCCEEDED(e->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE | DEVICE_STATE_UNPLUGGED, &c)) && c) c->GetCount(&n);
+    for (UINT i = 0; i < n; i++) {
+        IMMDevice* d = 0; IMMDevice* k = 0; IPropertyStore* p = 0; IDeviceTopology* t = 0; IConnector* o = 0; KsControl* q = 0;
+        LPWSTR id = 0;
+        PROPVARIANT v = {};
+        GUID box = {};
+        if (SUCCEEDED(c->Item(i, &d)) && d && SUCCEEDED(d->OpenPropertyStore(STGM_READ, &p)) && p && SUCCEEDED(p->GetValue(BOX, &v)) && v.vt == VT_CLSID && v.puuid) box = *v.puuid;
+        SYS("ole32.dll", PropVariantClear)(&v);
+        if (d && SUCCEEDED(d->Activate(__uuidof(IDeviceTopology), CLSCTX_ALL, 0, (void**)&t)) && t && SUCCEEDED(t->GetConnector(0, &o)) && o && SUCCEEDED(o->GetDeviceIdConnectedTo(&id)) && id) {
+            const wstr at = lower(id);
+            if ((at.find(L"bthenum") != wstr::npos || at.find(L"bthhfenum") != wstr::npos || at.find(L"bthleenum") != wstr::npos) && SUCCEEDED(e->GetDevice(id, &k)) && k && SUCCEEDED(k->Activate(ID_Ks, CLSCTX_ALL, 0, (void**)&q)) && q) f(box, q);
+            SYS("ole32.dll", CoTaskMemFree)(id);
+        }
+        drop(q); drop(k); drop(o); drop(t); drop(p); drop(d);
+    }
+    drop(c); drop(e);
+}
+static std::vector<Device> paired() {
     static const GUID CLASS = { 0xe0cbf06c, 0xcd8b, 0x4647, { 0xbb, 0x8a, 0x26, 0x3b, 0x43, 0xf0, 0xf9, 0x74 } };
-    static const DEVPROPKEY NAME = { { 0xb725f130, 0x47ef, 0x101a, { 0xa5, 0xf1, 0x02, 0x60, 0x8c, 0x9e, 0xeb, 0xac } }, 10 }, ON = { { 0x83da6326, 0x97a6, 0x4088, { 0x94, 0x53, 0xa1, 0x92, 0x3f, 0x57, 0x3b, 0x29 } }, 15 };
-    auto* out = new std::vector<Device>;
+    static const DEVPROPKEY NAME = { { 0xb725f130, 0x47ef, 0x101a, { 0xa5, 0xf1, 0x02, 0x60, 0x8c, 0x9e, 0xeb, 0xac } }, 10 }, ON = { { 0x83da6326, 0x97a6, 0x4088, { 0x94, 0x53, 0xa1, 0x92, 0x3f, 0x57, 0x3b, 0x29 } }, 15 }, BOX = { { 0x8c7ed206, 0x3f8a, 0x4827, { 0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c } }, 2 };
+    std::vector<Device> out;
+    std::vector<GUID> sound;
+    btAudio([&](const GUID& g, KsControl*) { sound.push_back(g); });
     auto prop = SYS("setupapi.dll", SetupDiGetDevicePropertyW);
     HDEVINFO d = SYS("setupapi.dll", SetupDiGetClassDevsW)(&CLASS, 0, 0, DIGCF_PRESENT);
     if (d != INVALID_HANDLE_VALUE && prop) {
@@ -186,25 +366,127 @@ static DWORD WINAPI btThread(void*) {
             wchar_t id[300] = L"", name[128] = L"";
             DEVPROPTYPE t = 0;
             char on = 0;
+            GUID box = {};
             SYS("setupapi.dll", SetupDiGetDeviceInstanceIdW)(d, &i, id, 300, 0);
             if (_wcsnicmp(id, L"BTHENUM\\DEV_", 12) && _wcsnicmp(id, L"BTHLE\\DEV_", 10)) continue;
             if (!prop(d, &i, &NAME, &t, (BYTE*)name, sizeof name - 2, 0, 0) || !*name) continue;
             prop(d, &i, &ON, &t, (BYTE*)&on, 1, 0, 0);
-            bool have = false;
-            for (auto& o : *out) if (o.name == name) { have = true; o.on |= on != 0; }
-            if (!have) out->push_back({ name, on != 0 });
+            prop(d, &i, &BOX, &t, (BYTE*)&box, sizeof box, 0, 0);
+            bool audio = false, have = false;
+            for (auto& g : sound) audio |= IsEqualGUID(g, box) != 0;
+            for (auto& o : out) if (o.name == name && !(o.audio && audio)) { have = true; o.on |= on != 0; if (audio) { o.audio = true; o.box = box; } }
+            if (!have) out.push_back({ name, on != 0, audio, box });
         }
         SYS("setupapi.dll", SetupDiDestroyDeviceInfoList)(d);
     }
-    std::sort(out->begin(), out->end(), [](const Device& a, const Device& b) { return a.on != b.on ? a.on : _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
-    answer(WM_P_BT, out);
+    std::sort(out.begin(), out.end(), [](const Device& a, const Device& b) { return a.on != b.on ? a.on : a.audio != b.audio ? a.audio : _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
+    return out;
+}
+static DWORD WINAPI btThread(void* v) {  // v = Link: connect or disconnect first; 0 = only look
+    Com com;
+    Link* to = (Link*)v;
+    auto* r = new Paired;
+    if (to) {
+        r->tried = r->failed = true;
+        int sent = 0;
+        btAudio([&](const GUID& g, KsControl* q) {
+            KsAsk a = { KS_BtAudio, to->on ? 0ul : 1ul, 1 };  // "one shot" reconnect, disconnect
+            ULONG n = 0;
+            if (IsEqualGUID(g, to->box) && SUCCEEDED(q->KsProperty(&a, sizeof a, 0, 0, &n))) sent++;
+        });
+        for (int i = 0; sent && r->failed && i < 20; i++) {
+            Sleep(500);
+            r->list = paired();
+            for (auto& d : r->list) if (d.audio && IsEqualGUID(d.box, to->box) && d.on == to->on) r->failed = false;
+        }
+        delete to;
+    }
+    if (r->list.empty()) r->list = paired();
+    answer(WM_P_BT, r);
     return 0;
 }
 
+// What is in reach right now: Windows looks around for as long as this question stays open.
+struct Near { wstr name; GUID box; bool on, here, mine; };  // mine = paired with this PC
+static struct {
+    CRITICAL_SECTION cs; bool made = false, lost = false;      // lost = this Windows cannot tell
+    HDEVQUERY ask = 0; ULONGLONG since = 0; volatile LONG told = 0;
+    std::vector<std::pair<wstr, Near>> list;                   // by the id Windows uses
+    bool settled() const { return GetTickCount64() - since > 8000; }  // before that it still names what was here last time
+} g_near;
+static void WINAPI nearNews(HDEVQUERY, PVOID, const DEV_QUERY_RESULT_ACTION_DATA* a) {  // on a thread of Windows
+    if (a->Action == DevQueryResultStateChange) return;
+    const DEV_OBJECT& o = a->Data.DeviceObject;
+    EnterCriticalSection(&g_near.cs);
+    auto& v = g_near.list;
+    size_t i = 0;
+    while (i < v.size() && v[i].first != o.pszObjectId) i++;
+    if (a->Action == DevQueryResultRemove) { if (i < v.size()) v.erase(v.begin() + i); }
+    else {
+        if (i == v.size()) v.push_back({ o.pszObjectId, {} });
+        Near& n = v[i].second;
+        for (ULONG k = 0; k < o.cPropertyCount; k++) {
+            const DEVPROPERTY& p = o.pProperties[k];
+            const bool yes = p.Type == DEVPROP_TYPE_BOOLEAN && p.BufferSize && *(char*)p.Buffer;
+            switch (p.CompKey.Key.pid) {
+            case 10: n.name = p.Type == DEVPROP_TYPE_STRING && p.Buffer ? (const wchar_t*)p.Buffer : L""; break;
+            case 7: n.on = yes; break;
+            case 9: n.here = yes; break;
+            case 16: n.mine = yes; break;
+            case 2: if (p.Type == DEVPROP_TYPE_GUID && p.BufferSize >= sizeof(GUID)) n.box = *(GUID*)p.Buffer; break;
+            }
+        }
+    }
+    LeaveCriticalSection(&g_near.cs);
+    if (!InterlockedExchange(&g_near.told, 1)) PostMessageW(g_msg, WM_P_NEAR, 0, 0);
+}
+static void nearStop() {
+    if (!g_near.ask) return;
+    if (auto f = SYS("cfgmgr32.dll", DevCloseObjectQuery)) f(g_near.ask);  // waits for the last answer
+    g_near.ask = 0;
+}
+static void nearStart() {
+    if (g_near.ask) return;
+    if (!g_near.made) { InitializeCriticalSection(&g_near.cs); g_near.made = true; }
+    g_near.list.clear(); g_near.since = GetTickCount64();
+#define AEP { 0xA35996AB, 0x11CF, 0x4935, { 0x8B, 0x61, 0xA6, 0x76, 0x10, 0x81, 0xEC, 0xDF } }
+    static const DEVPROPCOMPKEY WANT[] = {
+        { { { 0xb725f130, 0x47ef, 0x101a, { 0xa5, 0xf1, 0x02, 0x60, 0x8c, 0x9e, 0xeb, 0xac } }, 10 }, DEVPROP_STORE_SYSTEM, 0 },
+        { { AEP, 7 }, DEVPROP_STORE_SYSTEM, 0 }, { { AEP, 9 }, DEVPROP_STORE_SYSTEM, 0 }, { { AEP, 16 }, DEVPROP_STORE_SYSTEM, 0 },
+        { { { 0xE7C3FB29, 0xCAA7, 0x4F47, { 0x8C, 0x8B, 0xBE, 0x59, 0xB3, 0x30, 0xD4, 0xC5 } }, 2 }, DEVPROP_STORE_SYSTEM, 0 } };
+#undef AEP
+    static const DEVPROPKEY KIND = { { 0x3B2CE006, 0x5E61, 0x4FDE, { 0xBA, 0xB8, 0x9B, 0x8A, 0xAC, 0x9B, 0x26, 0xDF } }, 5 };
+    static GUID RADIO[] = { { 0xe0cbf06c, 0xcd8b, 0x4647, { 0xbb, 0x8a, 0x26, 0x3b, 0x43, 0xf0, 0xf9, 0x74 } }, { 0xbb7bb05e, 0x5972, 0x42b5, { 0x94, 0xfc, 0x76, 0xea, 0xa7, 0x08, 0x4d, 0x49 } } };  // Bluetooth, and its low energy kind
+    DEVPROP_FILTER_EXPRESSION e[4] = {};
+    e[0].Operator = DEVPROP_OPERATOR_OR_OPEN; e[3].Operator = DEVPROP_OPERATOR_OR_CLOSE;
+    for (int i = 0; i < 2; i++) { e[i + 1].Operator = DEVPROP_OPERATOR_EQUALS; e[i + 1].Property = { { KIND, DEVPROP_STORE_SYSTEM, 0 }, DEVPROP_TYPE_GUID, sizeof(GUID), &RADIO[i] }; }
+    auto f = SYS("cfgmgr32.dll", DevCreateObjectQuery);
+    g_near.lost = !f || FAILED(f(DevObjectTypeAEP, DevQueryFlagUpdateResults, 5, WANT, 4, e, nearNews, 0, &g_near.ask));
+    if (g_near.lost) g_near.ask = 0;
+}
+static std::vector<Near> nearby() {  // one line for each device: many answer twice
+    std::vector<Near> out;
+    if (!g_near.made) return out;
+    static const GUID NONE = {};
+    EnterCriticalSection(&g_near.cs);
+    for (auto& p : g_near.list) {
+        const Near& n = p.second;
+        int pairs = 0;                       // a name like 5C:FB:.. or 5C-FB-.. is only an address
+        for (size_t i = 2; i < n.name.size(); i += 3) pairs += n.name[i] == ':' || n.name[i] == '-';
+        if (n.name.empty() || pairs >= 5) continue;
+        bool have = false;
+        for (auto& o : out) if (o.name == n.name || (IsEqualGUID(o.box, n.box) && !IsEqualGUID(n.box, NONE))) { have = true; o.on |= n.on; o.here |= n.here; o.mine |= n.mine; break; }
+        if (!have) out.push_back(n);
+    }
+    LeaveCriticalSection(&g_near.cs);
+    return out;
+}
+
 // ================================================================ brightness: monitors are asked over their cable, which takes a moment
-struct Light { HMONITOR mon; int lo, hi, now; };
+enum { MOST = 8 };
+struct Light { HMONITOR mon; int lo, hi, now, no; bool can() const { return hi > lo; } float at() const { return can() ? (float)(now - lo) / (hi - lo) : 0; } };  // no = the number Windows gives the screen; lo = hi: it cannot be set from here
 static std::vector<Light> g_light;
-static volatile LONG g_want[8] = { -1, -1, -1, -1, -1, -1, -1, -1 }, g_writing;
+static volatile LONG g_want[MOST] = { -1, -1, -1, -1, -1, -1, -1, -1 }, g_writing;
 
 template <class F> static void physical(HMONITOR m, F f) {
     DWORD n = 0;
@@ -219,11 +501,19 @@ static DWORD WINAPI lightThread(void*) {
     auto* out = new std::vector<Light>;
     std::vector<HMONITOR> all;
     EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, LPRECT, LPARAM l) -> BOOL { ((std::vector<HMONITOR>*)l)->push_back(m); return TRUE; }, (LPARAM)&all);
-    std::sort(all.begin(), all.end(), [](HMONITOR a, HMONITOR b) { return (a == g_on) > (b == g_on); });  // the one with the dock first
-    for (HMONITOR m : all) physical(m, [&](HANDLE h) {
-        DWORD lo = 0, now = 0, hi = 0;
-        if (out->size() < 3 && SYS("dxva2.dll", GetMonitorBrightness)(h, &lo, &now, &hi) && hi > lo) out->push_back({ m, (int)lo, (int)hi, (int)now });
-    });
+    bool any = false;
+    for (HMONITOR m : all) {
+        if (out->size() == MOST) break;
+        Light x = { m, 0, 0, 0, 0 };
+        for (uint32_t b = screenBit(m); b; b >>= 1) x.no++;
+        physical(m, [&](HANDLE h) {
+            DWORD lo = 0, now = 0, hi = 0;
+            if (SYS("dxva2.dll", GetMonitorBrightness)(h, &lo, &now, &hi) && hi > lo) { x.lo = (int)lo; x.hi = (int)hi; x.now = (int)now; any = true; }
+        });
+        out->push_back(x);
+    }
+    if (!any) out->clear();
+    std::stable_sort(out->begin(), out->end(), [](const Light& a, const Light& b) { return a.no < b.no; });
     answer(WM_P_LIGHT, out);
     return 0;
 }
@@ -320,19 +610,35 @@ static void transport(Surf& s, int kind, float x, float y, float z, Col c) {  //
     }
 }
 struct Quick : Pane {
-    enum { Q_WIFI = 1, Q_WIFIGO, Q_BT, Q_BTGO, Q_AWAKE, Q_SHOT, Q_TASKS, Q_SET, Q_VOL, Q_MUTE, Q_OUTGO, Q_LIGHT, Q_BACK, Q_ROW, Q_MORE, Q_FOCUS, Q_LOCK, Q_MEDIA };
-    enum { P_MAIN, P_WIFI, P_BT, P_OUT };
+    enum { Q_WIFI = 1, Q_WIFIGO, Q_BT, Q_BTGO, Q_AWAKE, Q_SHOT, Q_TASKS, Q_SET, Q_VOL, Q_MUTE, Q_OUTGO, Q_LIGHT, Q_BACK, Q_ROW, Q_MORE, Q_FOCUS, Q_LOCK, Q_MEDIA, Q_DOCK, Q_SCREENS, Q_ALLOW, Q_JOIN, Q_EYE, Q_FRESH, Q_REST, Q_APP, Q_FIELD };
+    enum { P_MAIN, P_WIFI, P_BT, P_OUT, P_LIGHT, P_KEY };
     static constexpr float U = 74, GAP = 12, BIG = U * 2 + GAP, WIDE = BIG * 2 + GAP;  // everything sits on a grid of four
     int page = P_MAIN;
     float scroll = 0, tall = 0, tallH = 0;
     bool busyWifi = false, busyBt = false;
     std::vector<Output> outs;
     POINT at = {};
+    wstr trying, wrong;               // the network or device being connected; what went wrong
+    Join want;                        // the network whose password is typed
+    int field = 0;                    // with a user name: the line being typed in, 0 = name, 1 = password, 2 = server
+    bool shown = false, caret = true, tryBt = false;
+    struct Dev { wstr name; GUID box; bool on, audio, mine; };
+    std::vector<Dev> devs;            // the lines on the Bluetooth page, as painted
+    bool rest = false;                // also those that are not in reach
+    int ticks = 0;
+    ULONGLONG seek = 0;               // Wi-Fi: the search goes on until then
+    bool asking = false, placed = false;  // for Location; it was turned on from here
 
     static bool battery(SYSTEM_POWER_STATUS& b) { return GetSystemPowerStatus(&b) && !(b.BatteryFlag & 128) && b.BatteryFlag != 255 && b.BatteryLifePercent <= 100; }
-    static int own() { for (int i = 0; i < (int)g_light.size(); i++) if (g_light[i].mon == g_on) return i; return g_light.empty() ? -1 : 0; }  // the light of this screen
+    static int own() { for (int i = 0; i < (int)g_light.size(); i++) if (g_light[i].mon == g_on) return i; return -1; }  // the light of this screen
+    static bool folded() { return g_light.size() > 2; }  // many screens: one slider for all of them, and each on a page of its own
+    static int lights() { return folded() ? 1 : (int)g_light.size(); }
+    static float all() { float v = 0; int n = 0; for (auto& l : g_light) if (l.can()) { v += l.at(); n++; } return n ? v / n : 0; }
+    static constexpr float LINE = 42, SLIT = 10, APPW = (WIDE - 2 * GAP) / 3, APPH = 60;
+    static float towerW() { const int n = lights() + 1; return (BIG - (n - 1) * SLIT) / n; }  // light of each screen and sound, side by side
+    static float towerR() { return min(38.f, towerW() * .42f); }
     void open() {
-        page = P_MAIN;
+        page = P_MAIN; wrong.clear(); forget();
         readSound();
         thread(radioThread); thread(wlanThread); thread(btThread); thread(lightThread);
         lay();
@@ -340,14 +646,15 @@ struct Quick : Pane {
     void lay() {  // the pieces of glass, then the window
         scroll = 0;
         tiles.clear();
-        float H = BIG * 2 + GAP * 2 + U;
+        float H = 0;
         if (page == P_MAIN) {
-            const float x2 = BIG + GAP, y2 = BIG + GAP, y3 = y2 * 2, r = U / 2;
+            const float x2 = BIG + GAP, y2 = BIG + GAP, y3 = y2 * 2, y4 = y3 + U + GAP, r = U / 2;
             tiles = { { 0, 0, BIG, BIG, 38 }, { x2, 0, BIG, BIG, 38 }, { 0, y2, BIG, U, r }, { 0, y2 + U + GAP, U, U, r }, { U + GAP, y2 + U + GAP, U, U, r } };
-            if (own() >= 0) { tiles.push_back({ x2, y2, U, BIG, 30 }); tiles.push_back({ x2 + U + GAP, y2, U, BIG, 30 }); }
-            else tiles.push_back({ x2, y2, BIG, BIG, 38 });
+            for (int i = 0; i <= lights(); i++) tiles.push_back({ x2 + i * (towerW() + SLIT), y2, towerW(), BIG, towerR() });
             for (int i = 0; i < 4; i++) tiles.push_back({ i * (U + GAP), y3, U, U, r });
-            for (size_t i = 1; i < g_light.size(); i++, H += 44 + GAP) tiles.push_back({ 0, H + GAP, WIDE, 44, 22 });
+            tiles.push_back({ 0, y4, WIDE, 48, 24 });
+            for (int i = 0; i < 3; i++) tiles.push_back({ i * (APPW + GAP), y4 + 48 + GAP, APPW, APPH, 22 });
+            H = y4 + 48 + GAP + APPH;
             SYSTEM_POWER_STATUS b;
             if (battery(b)) { tiles.push_back({ 0, H + GAP, WIDE, 40, 20 }); H += 40 + GAP; }
             tallH = H;
@@ -356,11 +663,12 @@ struct Quick : Pane {
     }
     void connect(Surf& s, float y, int id, int go, int icon, const wchar_t* name, const wstr& state, bool on, bool off) {
         const bool h1 = !off && zone(8, y, 54, 64, id), h2 = zone(62, y, BIG - 70, 64, go);
-        if (h2) roundRect(s, 62, y + 8, BIG - 72, 48, 14, plate());
+        roundRect(s, 62, y + 8, BIG - 70, 48, 14, plate(h2 ? 1.7f : .6f));  // a button of its own: it opens the list
         circle(s, 36, y + 32, 23, 0, on ? Col{ 0x0A84FF, h1 ? .85f : 1 } : ink(h1 ? .28f : .17f));
         glassIcon(s, icon, 25, y + 21, 22, on ? Col{ 0xFFFFFF, 1 } : ink(off ? .4f : .95f));
-        text(s, name, 66, y + 15, BIG - 74, ink(), font(12.5f, 700));
-        text(s, state, 66, y + 32, BIG - 74, ink(.72f), font(10.5f, 500));
+        text(s, name, 69, y + 15, BIG - 92, ink(), font(12.5f, 700));
+        text(s, state, 69, y + 32, BIG - 92, ink(.72f), font(10.5f, 500));
+        glassIcon(s, IC_RIGHT, BIG - 24, y + 26, 12, ink(h2 ? 1 : .65f));
     }
     void media(Surf& s, float x) {
         const bool any = g_play.active;
@@ -384,36 +692,51 @@ struct Quick : Pane {
         glassIcon(s, icon, x + U / 2 - 12, y + 14, 24, c);
         text(s, name, x + 4, y + 43, U - 8, { c.rgb, .92f }, font(10, 600, AL_CENTER));
     }
-    void tower(Surf& s, float x, float y, float W, int id, int arg, float v, bool off) {  // a tall slider, filled from the bottom
-        const float r = W > U ? 38.f : 30.f, level = off ? 0 : v;
+    // A tall slider, filled from the bottom. tag = which screen; more = the tag opens the page with each screen.
+    void tower(Surf& s, float x, float y, int id, int arg, float v, bool off, const wstr& tag = L"", bool more = false) {
+        const float W = towerW(), level = off ? 0 : v;
         const bool h = !off && zone(x, y, W, BIG, id, arg, SL_UP);
         if (level > 0) {
             s.clip(x, y + BIG * (1 - level), W, BIG * level);
-            roundRect(s, x, y, W, BIG, r, { 0xFFFFFF, .95f });
+            roundRect(s, x, y, W, BIG, towerR(), { 0xFFFFFF, .95f });
             s.unclip();
         }
-        const bool mute = id == Q_VOL && (g_muted || v < .005f), over = level > .24f;
-        const bool m = id == Q_VOL && !off && zone(x + W / 2 - 22, y + BIG - 50, 44, 42, Q_MUTE);  // over the slider
-        const Col c = off ? ink(.35f) : !over ? ink(m ? 1 : .95f) : id == Q_LIGHT ? Col{ 0xFFB800, 1 } : Col{ m ? 0x0A84FFu : 0x3AA0F5u, 1 };
-        glassIcon(s, id == Q_LIGHT ? IC_SUN : mute || off ? IC_MUTE : IC_SOUND, x + W / 2 - 13, y + BIG - 42, 26, c);
-        if (h || m || held.id == id) text(s, std::to_wstring((int)roundf(v * 100)) + L"%", x, y + 12, W, level > .86f ? Col{ 0x1F2937, .85f } : ink(), font(12, 700, AL_CENTER));
+        const bool light = id == Q_LIGHT, mute = !light && (g_muted || v < .005f), over = level > .24f;
+        const bool m = !light && !off && zone(x + W / 2 - 22, y + BIG - 50, 44, 42, Q_MUTE);  // over the slider
+        const Col c = off ? ink(.35f) : !over ? ink(m ? 1 : .95f) : light ? Col{ 0xFFB800, 1 } : Col{ m ? 0x0A84FFu : 0x3AA0F5u, 1 };
+        glassIcon(s, light ? IC_SUN : mute || off ? IC_MUTE : IC_SOUND, x + W / 2 - 13, y + BIG - 42, 26, c);
+        if (!tag.empty()) {
+            const float ty = y + BIG - 68;
+            const Col t = level > .42f ? Col{ 0x1F2937, .75f } : ink(off ? .4f : .9f);
+            if (more && zone(x + 5, ty - 5, W - 10, 25, Q_SCREENS)) roundRect(s, x + 5, ty - 4, W - 10, 23, 11, { t.rgb, .16f });
+            text(s, tag, x, ty, W, t, font(more ? 10.5f : 12.f, 700, AL_CENTER));
+        }
+        if (off && light) text(s, L"Not here", x, y + 12, W, ink(.45f), font(9, 600, AL_CENTER));
+        if (h || m || (held.id == id && held.arg == arg)) text(s, std::to_wstring((int)roundf(v * 100)) + L"%", x, y + 12, W, level > .86f ? Col{ 0x1F2937, .85f } : ink(), font(12, 700, AL_CENTER));
     }
-    void slider(Surf& s, float x, float y, float W, int arg, float v) {
-        zone(x, y, W, 44, Q_LIGHT, arg, SL_RIGHT);
-        s.clip(x, y, max(44.f, W * v), 44);
-        roundRect(s, x, y, W, 44, 22, { 0xFFFFFF, .95f });
-        s.unclip();
-        glassIcon(s, IC_SUN, x + 13, y + 12, 20, { 0xFFB800, 1 });
-        text(s, L"Screen " + std::to_wstring(arg + 1), x + W - 112, y + 14, 98, W * (1 - v) > 120 ? ink(.85f) : Col{ 0x1F2937, .8f }, font(12, 600, AL_RIGHT));
+    // One line on the page of the screens: name, slider, percent.
+    void bar(Surf& s, float y, int arg, const wstr& name, float v, bool can) {
+        const float x = 92, W = Pane::w - x - 60, H = 28, ty = y + (LINE - H) / 2;
+        text(s, name, 16, y + LINE / 2 - 8, 72, ink(can ? 1 : .5f), font(12, 600));
+        roundRect(s, x, ty, W, H, H / 2, ink(can ? .16f : .07f));
+        if (!can) { text(s, L"Only on the monitor itself", x + 12, ty + 7, W - 20, ink(.5f), font(11, 500)); return; }
+        zone(x, y, W, LINE, Q_LIGHT, arg, SL_RIGHT);
+        s.clip(x, ty, H + (W - H) * v, H); roundRect(s, x, ty, H + (W - H) * v, H, H / 2, { 0xFFFFFF, .95f }); s.unclip();
+        glassIcon(s, IC_SUN, x + 6, ty + 6, 16, { 0xF5A300, 1 });
+        text(s, std::to_wstring((int)roundf(v * 100)) + L"%", x + W + 4, y + LINE / 2 - 7, 40, ink(.75f), font(11, 600, AL_RIGHT));
+    }
+    void lightBar(Surf& s, float y, int i) {  // -1 = all screens at once
+        if (i < 0) bar(s, y, -1, L"All", all(), true);
+        else bar(s, y, i, L"Screen " + std::to_wstring(g_light[i].no), g_light[i].at(), g_light[i].can());
     }
     static wstr radioState(int r) { return r == 1 ? L"On" : r == 0 ? L"Not available" : L"Off"; }
     void paint(Surf& s) override {
         if (page != P_MAIN) { paintList(s); return; }
-        const float x2 = BIG + GAP, y2 = BIG + GAP, y3 = y2 * 2;
+        const float x2 = BIG + GAP, y2 = BIG + GAP, y3 = y2 * 2, y4 = y3 + U + GAP;
         int con = 0;
         wstr dev;
         for (auto& d : g_bt) if (d.on) { if (!con++) dev = d.name; }
-        connect(s, 12, Q_WIFI, Q_WIFIGO, IC_WIFI, L"Wi-Fi", busyWifi ? L"One moment..." : g_radio.wifi != 1 ? radioState(g_radio.wifi) : g_wlan.name.empty() ? L"Not connected" : g_wlan.name, g_radio.wifi == 1, !g_radio.wifi || busyWifi);
+        connect(s, 12, Q_WIFI, Q_WIFIGO, IC_WIFI, L"Wi-Fi", busyWifi ? L"One moment..." : !trying.empty() && !tryBt ? L"Connecting..." : g_radio.wifi != 1 ? radioState(g_radio.wifi) : g_wlan.name.empty() ? g_wlan.up ? L"Connected" : L"Not connected" : g_wlan.name, g_radio.wifi == 1, !g_radio.wifi || busyWifi);
         connect(s, 84, Q_BT, Q_BTGO, IC_BT, L"Bluetooth", busyBt ? L"One moment..." : g_radio.bt != 1 || !con ? radioState(g_radio.bt) : con == 1 ? dev : std::to_wstring(con) + L" devices", g_radio.bt == 1, !g_radio.bt || busyBt);
         media(s, x2);
 
@@ -423,69 +746,276 @@ struct Quick : Pane {
         glassIcon(s, IC_AWAKE, 26, y2 + U / 2 - 11, 22, on ? Col{ 0xFFFFFF, 1 } : ink());
         text(s, L"Keep Awake", 68, y2 + 21, BIG - 78, ink(), font(12.5f, 700));
         text(s, on ? L"On" : L"Off", 68, y2 + 38, BIG - 78, ink(.72f), font(10.5f, 500));
+
         round(s, 0, y2 + U + GAP, Q_SHOT, IC_SHOT, L"Screenshot");
         round(s, U + GAP, y2 + U + GAP, Q_TASKS, IC_TASKS, L"Tasks");
 
-        const int me = own();
-        if (me >= 0) { const Light& l = g_light[me]; tower(s, x2, y2, U, Q_LIGHT, me, (float)(l.now - l.lo) / (l.hi - l.lo), false); }
-        tower(s, me >= 0 ? x2 + U + GAP : x2, y2, me >= 0 ? U : BIG, Q_VOL, 0, g_vol < 0 || g_muted ? 0 : g_vol, g_vol < 0);
+        float x = x2;
+        for (int i = 0; i < lights(); i++, x += towerW() + SLIT) {
+            if (folded()) tower(s, x, y2, Q_LIGHT, -1, all(), false, L"Screens \x203A", true);
+            else tower(s, x, y2, Q_LIGHT, i, g_light[i].at(), !g_light[i].can(), g_light.size() > 1 ? std::to_wstring(g_light[i].no) : L"");
+        }
+        tower(s, x, y2, Q_VOL, 0, g_vol < 0 || g_muted ? 0 : g_vol, g_vol < 0);
 
         round(s, 0, y3, Q_OUTGO, IC_SOUND, L"Output");
         round(s, U + GAP, y3, Q_FOCUS, IC_FOCUS, L"Focus", toolOn(V_FOCUS));
         round(s, (U + GAP) * 2, y3, Q_LOCK, IC_LOCK, L"Lock");
         round(s, (U + GAP) * 3, y3, Q_SET, IC_GEAR, L"PC Settings");
-        float y = y3 + U + GAP;
-        for (int i = 0; i < (int)g_light.size(); i++) if (i != me) { const Light& l = g_light[i]; slider(s, 0, y, WIDE, i, (float)(l.now - l.lo) / (l.hi - l.lo)); y += 44 + GAP; }
+
+        const int mode = dockMode();   // the dock: out of the way, or always in view
+        text(s, L"Dock", 20, y4 + 16, 50, ink(), font(12.5f, 700));
+        const float mx = 74, mw = x2 - 7 + BIG - mx;
+        roundRect(s, mx, y4 + 7, mw, 34, 17, ink(.13f));
+        for (int i = 0; i < 3; i++) {
+            const float W = (mw - 6) / 3, bx = mx + 3 + i * W;
+            const bool on2 = mode == i, h2 = zone(bx, y4 + 4, W, 40, Q_DOCK, i);
+            if (on2 || h2) roundRect(s, bx, y4 + 10, W, 28, 14, on2 ? Col{ 0x0A84FF, .95f } : plate(1.2f));
+            text(s, dockModeName(i), bx, y4 + 17, W, on2 ? Col{ 0xFFFFFF, 1 } : ink(.85f), font(11, 600, AL_CENTER));
+        }
+        static const struct { int icon; const wchar_t* name; } APP[] = { { IC_SLIDERS, L"App Settings" }, { IC_SHRINK, L"Exit Full Screen" }, { IC_LEAVE, L"Close Portable" } };
+        const float ay = y4 + 48 + GAP;
+        for (int i = 0; i < 3; i++) {  // this app itself
+            const float ax = i * (APPW + GAP);
+            if (zone(ax, ay, APPW, APPH, Q_APP, i)) roundRect(s, ax + 1, ay + 1, APPW - 2, APPH - 2, 21, ink(.14f));
+            glassIcon(s, APP[i].icon, ax + APPW / 2 - 11, ay + 10, 22, ink());
+            text(s, APP[i].name, ax + 4, ay + 38, APPW - 8, ink(.92f), font(10.5f, 600, AL_CENTER));
+        }
+        const float y = ay + APPH + GAP;
         SYSTEM_POWER_STATUS b;
         if (battery(b)) { glassIcon(s, IC_BATTERY, 16, y + 10, 20, ink()); text(s, std::to_wstring(b.BatteryLifePercent) + (b.ACLineStatus == 1 ? L"%, plugged in" : L"%"), 44, y + 12, WIDE - 60, ink(.9f), font(12.5f, 600)); }
     }
-    void row(Surf& s, float y, int i, int icon, const wstr& name, const wstr& state, bool on, bool can, bool lock = false) {
+    void row(Surf& s, float y, int i, int icon, const wstr& name, const wstr& state, bool on, bool can, bool lock = false, const wchar_t* does = L"") {  // does = what a click does, shown under the mouse
         const bool h = can && zone(8, y, w - 16, 42, Q_ROW, i);
         if (h) roundRect(s, 8, y, w - 16, 40, 12, plate());
         circle(s, 32, y + 20, 14, 0, on ? Col{ 0x0A84FF, 1 } : ink(.14f));
         glassIcon(s, icon, 24, y + 12, 16, on ? Col{ 0xFFFFFF, 1 } : ink(.9f));
-        text(s, name, 56, state.empty() ? y + 11 : y + 4, w - 110, ink(), font(13, on ? 600 : 500));
-        if (!state.empty()) text(s, state, 56, y + 21, w - 110, ink(.6f), font(11));
-        if (lock) glassIcon(s, IC_LOCK, w - 38, y + 12, 15, ink(.55f));
+        const float t = h && *does ? 86.f : lock ? 34.f : 12.f;
+        text(s, name, 56, state.empty() ? y + 11 : y + 4, w - 64 - t, ink(), font(13, on ? 600 : 500));
+        if (!state.empty()) text(s, state, 56, y + 21, w - 64 - t, ink(.6f), font(11));
+        if (h && *does) text(s, does, w - 98, y + 12, 80, ink(.95f), font(12, 600, AL_RIGHT));
+        else if (lock) glassIcon(s, IC_LOCK, w - 38, y + 12, 15, ink(.55f));
+    }
+    void onOff(Surf& s, int id, int radio, bool busy) {  // the switch at the top of a list
+        const float x = w - 60, y = 13;
+        if (!radio) return;
+        const bool h = !busy && zone(x - 6, y - 5, 56, 34, id), on = radio == 1;
+        roundRect(s, x, y, 42, 24, 12, on ? Col{ 0x0A84FF, busy ? .5f : h ? .85f : 1 } : ink(h ? .34f : .24f));
+        circle(s, x + (on ? 30 : 12), y + 12, 9.5f, 0, { 0xFFFFFF, busy ? .6f : 1 });
+    }
+    void paintSign(Surf& s) {  // a network with a user name
+        text(s, L"Sign in to", 20, 56, w - 40, ink(.7f), font(12.5f, 500));
+        text(s, want.name, 20, 74, w - 40, ink(), font(17, 700));
+        const bool ready = okKey(), off = !trying.empty();
+        float y = 108;
+        for (int i = 0; i < fields(); i++, y += 48) {
+            const bool eye = i == 1, dots = eye && !shown, now = field == i && !off;
+            zone(16, y, w - 32, 40, Q_FIELD, i);
+            roundRect(s, 16, y, w - 32, 40, 13, ink(now ? .15f : .08f), ink(now ? .45f : .16f));
+            const wstr& v = line(i);
+            wstr t = dots ? wstr(v.size(), L'\x2022') : v;
+            const float room = w - (eye ? 112 : 60);
+            TextOpt o = font(dots ? 16.f : 14.f, 600);
+            while (t.size() > 1 && textSize(t, 4000, o).cx / S > room) t.erase(0, 1);  // the end stays in view
+            const float tw = t.empty() ? 0 : textSize(t, 4000, o).cx / S;
+            if (t.empty()) text(s, i == 0 ? L"User name" : i == 1 ? L"Password" : L"Server name (optional)", 30, y + 12, room, ink(.45f), font(13));
+            else text(s, t, 30, y + (dots ? 9 : 11), room + 4, ink(), o);
+            if (caret && now) fillRect(s, 30 + tw + 1, y + 10, 1.5f, 20, ink(.9f));
+            if (!eye) continue;
+            if (zone(w - 74, y + 1, 54, 38, Q_EYE)) roundRect(s, w - 72, y + 5, 50, 30, 10, plate(1.3f));
+            text(s, shown ? L"Hide" : L"Show", w - 72, y + 12, 50, ink(.85f), font(12, 600, AL_CENTER));
+        }
+        y += 4;
+        const bool h = ready && !off && zone(16, y, w - 32, 40, Q_JOIN);
+        roundRect(s, 16, y, w - 32, 40, 13, ready && !off ? Col{ 0x0A84FF, h ? .85f : 1 } : ink(.12f));
+        text(s, off ? L"Connecting..." : L"Connect", 16, y + 11, w - 32, ready && !off ? Col{ 0xFFFFFF, 1 } : ink(.5f), font(13.5f, 700, AL_CENTER));
+        TextOpt n = font(12.5f, 500);
+        n.maxLines = 6;
+        if (!wrong.empty()) text(s, wrong, 20, y + 52, w - 40, { 0xFFB4AB, 1 }, n);
+        else if (want.profile.empty()) text(s, L"The server name, such as radius.example.com, comes from your school or company. It keeps your password away from copies of this network. Without it, Windows may ask if you trust the server.", 20, y + 52, w - 40, ink(.65f), n);
+    }
+    void paintKey(Surf& s) {
+        if (byUser(want.kind)) { paintSign(s); return; }
+        text(s, L"Password for", 20, 62, w - 40, ink(.7f), font(12.5f, 500));
+        text(s, want.name, 20, 80, w - 40, ink(), font(17, 700));
+        roundRect(s, 16, 116, w - 32, 42, 13, ink(.13f), ink(.3f));
+        wstr t = shown ? want.key : wstr(want.key.size(), L'\x2022');
+        TextOpt o = font(shown ? 14.f : 16.f, 600);
+        while (t.size() > 1 && textSize(t, 4000, o).cx / S > w - 112) t.erase(0, 1);  // the end stays in view
+        const float tw = t.empty() ? 0 : textSize(t, 4000, o).cx / S;
+        const bool ready = okKey(), off = !trying.empty();
+        if (t.empty()) text(s, L"At least 8 characters", 30, 129, w - 112, ink(.45f), font(13));
+        else text(s, t, 30, shown ? 128.f : 126.f, w - 108, ink(), o);
+        if (caret && !off) fillRect(s, 30 + tw + 1, 127, 1.5f, 20, ink(.9f));
+        if (zone(w - 74, 118, 54, 38, Q_EYE)) roundRect(s, w - 72, 122, 50, 30, 10, plate(1.3f));
+        text(s, shown ? L"Hide" : L"Show", w - 72, 129, 50, ink(.85f), font(12, 600, AL_CENTER));
+        const bool h = ready && !off && zone(16, 170, w - 32, 40, Q_JOIN);
+        roundRect(s, 16, 170, w - 32, 40, 13, ready && !off ? Col{ 0x0A84FF, h ? .85f : 1 } : ink(.12f));
+        text(s, off ? L"Connecting..." : L"Connect", 16, 181, w - 32, ready && !off ? Col{ 0xFFFFFF, 1 } : ink(.5f), font(13.5f, 700, AL_CENTER));
+        TextOpt n = font(12.5f, 500);
+        n.maxLines = 3;
+        if (!wrong.empty()) text(s, wrong, 20, 222, w - 40, { 0xFFB4AB, 1 }, n);
+    }
+    void paintNear(Surf& s, float& y, const TextOpt& note) {  // connected; in reach; new ones; and, folded away, the rest of the paired ones
+        std::vector<Near> v = nearby();
+        std::vector<Dev> on, here, fresh, away;
+        const bool sure = g_near.settled();
+        for (auto& d : g_bt) {
+            const Near* n = 0;
+            for (auto& o : v) if (o.name == d.name || IsEqualGUID(o.box, d.box)) n = &o;
+            const bool now = d.on || (n && n->on && n->here);
+            (now ? on : (n && n->here && sure) || g_near.lost ? here : away).push_back({ d.name, d.box, now, d.audio, true });
+        }
+        for (auto& n : v) {
+            bool have = !n.here || n.mine;
+            for (auto& d : g_bt) have |= n.name == d.name || IsEqualGUID(n.box, d.box);
+            if (!have) fresh.push_back({ n.name, n.box, false, false, false });
+        }
+        auto head = [&](const wchar_t* t) { text(s, t, 20, y + 4, w - 40, ink(.65f), font(12, 600)); y += 25; };
+        auto rows = [&](const std::vector<Dev>& l, bool reach) {
+            for (auto& d : l) {
+                const bool now = tryBt && trying == d.name;
+                row(s, y, (int)devs.size(), IC_BT, d.name, now ? L"One moment..." : d.on ? L"Connected" : !d.mine ? L"Not paired yet" : d.audio ? reach ? L"Ready to connect" : L"Not in reach" : reach ? L"Connects by itself" : L"Connects when you turn it on",
+                    d.on, (d.audio || !d.mine) && trying.empty(), false, !d.mine ? L"Pair" : d.on ? L"Disconnect" : L"Connect");
+                devs.push_back(d);
+                y += 44;
+            }
+        };
+        if (!on.empty()) { head(L"Connected"); rows(on, true); y += 6; }
+        if (!here.empty() || !fresh.empty()) { head(L"Nearby"); rows(here, true); rows(fresh, true); y += 6; }
+        if (!sure && !g_near.lost) { text(s, L"Looking for devices nearby...", 20, y + 4, w - 40, ink(.7f), note); y += 30; }
+        else if (on.empty() && here.empty() && fresh.empty()) { text(s, L"Nothing in reach. Turn the device on, or put it in pairing mode.", 20, y + 4, w - 40, ink(.7f), note); y += 46; }
+        if (away.empty()) return;
+        if (zone(8, y, w - 16, 34, Q_REST)) roundRect(s, 8, y, w - 16, 34, 11, plate());
+        text(s, L"Other Paired Devices (" + std::to_wstring(away.size()) + L")", 20, y + 9, w - 70, ink(.85f), font(12.5f, 600));
+        glassIcon(s, rest ? IC_LEFT : IC_RIGHT, w - 36, y + 11, 13, ink(.7f));
+        y += 38;
+        if (rest) rows(away, false);
     }
     void paintList(Surf& s) {
         const bool h = zone(8, 8, 200, 34, Q_BACK);
         if (h) roundRect(s, 8, 8, 34, 34, 11, plate());
         glassIcon(s, IC_LEFT, 16, 16, 18, ink());
-        text(s, page == P_WIFI ? L"Wi-Fi" : page == P_BT ? L"Bluetooth" : L"Sound Output", 48, 14, 220, ink(), font(15, 700));
-        const float top = 48, end = h_() - 50;
+        text(s, page == P_WIFI || page == P_KEY ? L"Wi-Fi" : page == P_BT ? L"Bluetooth" : page == P_LIGHT ? L"Brightness" : L"Sound Output", 48, 14, 200, ink(), font(15, 700));
+        if (page == P_KEY) { paintKey(s); return; }
+        if (page == P_WIFI) onOff(s, Q_WIFI, g_radio.wifi, busyWifi);
+        if (page == P_BT) onOff(s, Q_BT, g_radio.bt, busyBt);
+        const bool wifi = page == P_WIFI && g_radio.wifi == 1, allow = wifi && g_wlan.denied;
+        if (wifi && !allow) {
+            const bool on = zone(w - 104, 8, 34, 34, Q_FRESH);
+            if (on) roundRect(s, w - 104, 8, 34, 34, 11, plate());
+            glassIcon(s, IC_REFRESH, w - 96, 16, 18, ink(seek ? .45f : 1));
+        }
+        const float top = 48, end = h_() - (page == P_WIFI ? wifi && !allow ? 38 : 12 : 50);
         s.clip(0, top, w, end - top);
         float y = top - scroll;
         TextOpt note = font(12.5f);
         note.maxLines = 6;
+        if (!wrong.empty()) { TextOpt n = font(12.5f, 600); n.maxLines = 2; text(s, wrong, 20, y + 4, w - 40, { 0xFFB4AB, 1 }, n); y += textSize(wrong, w - 40, n).cy / S + 12; }
         if (page == P_WIFI) {
-            if (g_wlan.list.empty()) {
-                if (g_wlan.up) { row(s, y, 0, IC_WIFI, g_wlan.name.empty() ? L"Wi-Fi" : g_wlan.name, L"Connected", true, false); y += 50; }
-                text(s, g_radio.wifi != 1 ? L"Wi-Fi is off." : g_wlan.denied ? L"Windows only shows the networks around you to apps that may use your location. Turn on Location, and \"Let desktop apps access your location\", to see and choose them here." : L"Looking for networks...", 20, y + 4, w - 40, ink(.75f), note);
-            } else for (size_t i = 0; i < g_wlan.list.size(); i++, y += 44) { const Net& n = g_wlan.list[i]; row(s, y, (int)i, IC_WIFI, n.name, n.on ? L"Connected" : !n.profile.empty() ? L"Saved" : L"", n.on, !n.on, n.lock); }
+            if (g_radio.wifi != 1) text(s, g_radio.wifi ? L"Wi-Fi is off." : L"This PC has no Wi-Fi.", 20, y + 4, w - 40, ink(.75f), note);
+            else {
+                if (allow) {
+                    if (g_wlan.up) { row(s, y, 0, IC_WIFI, g_wlan.name.empty() ? L"Wi-Fi" : g_wlan.name, L"Connected", true, false); y += 48; }
+                    const wchar_t* t = placed ? L"Windows still hides the networks, and only you can change that. In the window that opens, turn on \u201CLet apps access your location\u201D and \u201CLet desktop apps access your location\u201D. Then open this page again."
+                        : L"Windows hides the networks around you from desktop apps while Location is off. The button turns Location on for this PC and its desktop apps. Windows asks you to confirm it once.";
+                    text(s, t, 20, y + 4, w - 40, ink(.75f), note); y += textSize(t, w - 40, note).cy / S + 14;
+                    const bool on = !asking && zone(16, y, w - 32, 38, Q_ALLOW);
+                    roundRect(s, 16, y, w - 32, 38, 13, { 0x0A84FF, asking ? .5f : on ? .85f : 1 });
+                    text(s, asking ? L"Waiting for Windows..." : placed ? L"Open Location Settings" : L"Show Available Networks", 20, y + 10, w - 40, { 0xFFFFFF, 1 }, font(13, 600, AL_CENTER));
+                    y += 46;
+                } else if (g_wlan.list.empty()) text(s, L"Looking for networks...", 20, y + 4, w - 40, ink(.75f), note);
+                for (size_t i = 0; i < g_wlan.list.size(); i++, y += 44) {
+                    const Net& n = g_wlan.list[i];
+                    const bool now = !tryBt && trying == n.name;
+                    row(s, y, (int)i, IC_WIFI, n.name, now ? L"Connecting..." : n.on ? L"Connected" : !n.profile.empty() ? L"Saved" : n.kind == NK_OTHER ? L"Needs another kind of sign-in" : byUser(n.kind) ? L"Needs a user name and a password" : n.lock ? L"Needs a password" : L"Open to everyone", n.on, !n.on && trying.empty(), n.lock, L"Connect");
+                }
+            }
         } else if (page == P_BT) {
-            if (g_bt.empty() || g_radio.bt != 1) text(s, g_radio.bt != 1 ? L"Bluetooth is off." : L"No paired devices yet.", 20, y + 4, w - 40, ink(.75f), note);
-            else for (size_t i = 0; i < g_bt.size(); i++, y += 44) row(s, y, (int)i, IC_BT, g_bt[i].name, g_bt[i].on ? L"Connected" : L"Paired", g_bt[i].on, false);
+            devs.clear();
+            if (g_radio.bt != 1) text(s, g_radio.bt ? L"Bluetooth is off." : L"This PC has no Bluetooth.", 20, y + 4, w - 40, ink(.75f), note);
+            else paintNear(s, y, note);
+        } else if (page == P_LIGHT) {
+            lightBar(s, y, -1); y += LINE;
+            fillRect(s, 16, y + 3, w - 32, 1, ink(.13f)); y += 8;
+            for (int i = 0; i < (int)g_light.size(); i++, y += LINE) lightBar(s, y, i);
         } else for (size_t i = 0; i < outs.size(); i++, y += 44) row(s, y, (int)i, IC_SOUND, outs[i].name, L"", outs[i].on, !outs[i].on);
         tall = max(0.f, y + scroll - end);
+        scroll = min(scroll, tall);
         s.unclip();
+        if (page == P_WIFI) {
+            if (!wifi || allow) return;
+            const size_t n = g_wlan.list.size();
+            fillRect(s, 16, end + 4, w - 32, 1, ink(.13f));
+            text(s, seek ? L"Searching for networks..." : std::to_wstring(n) + (n == 1 ? L" network available" : L" networks available"), 20, h_() - 26, w - 40, ink(.65f), font(11.5f, 500));
+            return;
+        }
         fillRect(s, 16, end + 4, w - 32, 1, ink(.13f));
-        const wchar_t* more = page == P_WIFI ? g_wlan.denied && g_radio.wifi == 1 ? L"Open Location Settings" : L"More Wi-Fi Settings" : page == P_BT ? L"Pair or Connect a Device" : L"More Sound Settings";
-        const bool m = zone(8, end + 9, w - 16, 34, Q_MORE);
-        if (m) roundRect(s, 8, end + 9, w - 16, 34, 11, plate());
-        text(s, more, 20, end + 17, w - 40, ink(.92f), font(12.5f, 600));
+        auto link = [&](float y, int id, const wchar_t* t) {
+            if (zone(8, y, w - 16, 34, id)) roundRect(s, 8, y, w - 16, 34, 11, plate());
+            text(s, t, 20, y + 8, w - 40, ink(.92f), font(12.5f, 600));
+        };
+        link(h_() - 41, Q_MORE, page == P_BT ? L"Pair a New Device" : page == P_LIGHT ? L"Display Settings" : L"More Sound Settings");
     }
+    int fields() const { return !byUser(want.kind) ? 1 : want.profile.empty() ? 3 : 2; }  // a saved network has its server already
+    wstr& line(int i) { return !byUser(want.kind) || i == 1 ? want.key : i ? want.host : want.user; }
+    wstr& line() { return line(field); }
+    size_t most() const { return byUser(want.kind) ? 256 : 64; }
+    bool okHost() const {
+        const wstr& t = want.host;
+        for (wchar_t c : t) if (!(c < 128 && isalnum(c)) && c != '-' && c != '.') return false;
+        return t.empty() || (t.find('.') != wstr::npos && t.find(L"..") == wstr::npos && t[0] != '.' && t.back() != '.');
+    }
+    bool okKey() const { return byUser(want.kind) ? !want.user.empty() && want.user.back() != '\\' && !want.key.empty() : want.key.size() >= 8 && want.key.size() <= 64; }
+    void forget() { if (!want.key.empty()) SecureZeroMemory(&want.key[0], want.key.size() * sizeof(wchar_t)); want.key.clear(); shown = false; }
+    void joinNow(const Join& j) { trying = j.name; tryBt = false; wrong.clear(); thread(wlanThread, new Join(j)); if (page == P_WIFI) want = j; redraw(); }
+    void joined(bool ok) {  // the answer
+        if (!tryBt) {
+            const bool sign = byUser(want.kind) && want.name == trying;
+            if (!ok && sign && wnd && page == P_WIFI && !want.profile.empty()) {  // saved, but perhaps with an old password
+                go(P_KEY); field = 0;
+                wrong = L"Could not connect. If your password has changed, sign in again. The network may also be out of reach.";
+            } else if (!ok && sign && page == P_KEY) wrong = want.host.empty() ? L"Could not sign in. Check the user name and the password. Some networks need the server name too, or a kind of sign-in that only Windows Settings has."
+                : L"Could not sign in. Check the user name, the password and the server name. Some networks need a kind of sign-in that only Windows Settings has.";
+            else if (!ok) wrong = page == P_KEY ? L"Could not connect. Check the password and try again." : L"Could not connect to " + trying + L". It may be out of reach.";
+            trying.clear();
+            if (ok && page == P_KEY && wnd) go(P_WIFI);
+        }
+    }
+    void linked(bool ok) { if (tryBt) { if (!ok) wrong = L"That did not work with " + trying + L". Is it turned on and nearby?"; trying.clear(); tryBt = false; } }
+    void closed() override { forget(); if (page == P_BT) nearStop(); }
     float h_() const { return Pane::h; }
-    void go(int p) { page = p; lay(); }
+    void go(int p) { if (p != P_KEY) forget(); if (page == P_BT && p != P_BT) nearStop(); rest = false; page = p; wrong.clear(); ticks = 0; lay(); }
+    void search() { seek = GetTickCount64() + 4500; thread(wlanThread); redraw(); }
+    void place(bool ok) {  // the answer about Location
+        asking = false; placed = ok;
+        wrong = ok ? L"" : L"Location was not turned on, so Windows still hides the networks.";
+        if (!wnd) return;
+        SetForegroundWindow(wnd);  // the question of Windows was in front
+        if (page == P_WIFI) search();
+    }
+    bool signing() const { return !trying.empty() && !tryBt && byUser(want.kind); }  // Windows may be asking about the server
+    bool stays() override { return asking || signing(); }
+    void watch() override { if (!stays() && GetForegroundWindow() != wnd) close(); }
     void leaveTo(const wchar_t* what) { close(); deskOpen(what, 0); }
     void act(int id, int arg) override {
         switch (id) {
-        case Q_WIFI: busyWifi = true; thread(radioThread, (void*)(INT_PTR)(R_WIFI * 10 + (g_radio.wifi == 1 ? 2 : 1))); redraw(); break;
+        case Q_FRESH: search(); break;
+        case Q_WIFI: busyWifi = true; if (g_radio.wifi != 1) seek = GetTickCount64() + 8000; thread(radioThread, (void*)(INT_PTR)(R_WIFI * 10 + (g_radio.wifi == 1 ? 2 : 1))); redraw(); break;
         case Q_BT: busyBt = true; thread(radioThread, (void*)(INT_PTR)(R_BT * 10 + (g_radio.bt == 1 ? 2 : 1))); redraw(); break;
-        case Q_WIFIGO: thread(wlanThread); go(P_WIFI); break;
-        case Q_BTGO: thread(btThread); go(P_BT); break;
+        case Q_WIFIGO: go(P_WIFI); search(); break;
+        case Q_BTGO: thread(btThread); go(P_BT); nearStart(); redraw(); break;
         case Q_OUTGO: outs = outputs(); go(P_OUT); break;
-        case Q_BACK: go(P_MAIN); break;
+        case Q_BACK: go(page == P_KEY ? P_WIFI : P_MAIN); break;
+        case Q_SCREENS: go(P_LIGHT); break;
+        case Q_DOCK: dockModeSet(arg); redraw(); break;
+        case Q_REST: rest = !rest; redraw(); break;
+        case Q_APP: { const POINT p = at; close(); dockApp(arg == 0 ? DK_SETTINGS : arg == 1 ? DK_LEAVE : DK_CLOSE, p); break; }
+        case Q_ALLOW: if (placed) leaveTo(L"ms-settings:privacy-location"); else if (!asking) { asking = true; wrong.clear(); thread(placeThread); redraw(); } break;
+        case Q_FIELD: if (trying.empty()) { field = arg; caret = true; redraw(); } break;
+        case Q_EYE: shown = !shown; redraw(); break;
+        case Q_JOIN:
+            if (okKey() && trying.empty() && byUser(want.kind) && !okHost()) { field = 2; wrong = L"That does not look like a server name. It should be like radius.example.com, or empty."; redraw(); }
+            else if (okKey() && trying.empty()) joinNow(want); break;
         case Q_AWAKE: awakeSet(!awakeOn()); redraw(); break;
         case Q_SHOT: leaveTo(L"ms-screenclip:"); break;
         case Q_TASKS: leaveTo(L"taskmgr.exe"); break;
@@ -494,12 +1024,19 @@ struct Quick : Pane {
         case Q_LOCK: close(); LockWorkStation(); break;
         case Q_MEDIA: mediaCommand(arg); break;
         case Q_MUTE: sound([](IAudioEndpointVolume* v) { v->SetMute(!g_muted, 0); }); readSound(); redraw(); break;
-        case Q_MORE: leaveTo(page == P_WIFI ? g_wlan.denied && g_radio.wifi == 1 ? L"ms-settings:privacy-location" : L"ms-settings:network-wifi" : page == P_BT ? L"ms-settings:bluetooth" : L"ms-settings:sound"); break;
+        case Q_MORE: leaveTo(page == P_BT ? L"ms-settings:bluetooth" : page == P_LIGHT ? L"ms-settings:display" : L"ms-settings:sound"); break;
         case Q_ROW:
             if (page == P_OUT && arg < (int)outs.size()) { useOutput(outs[arg].id); outs = outputs(); readSound(); redraw(); }
-            if (page == P_WIFI && arg < (int)g_wlan.list.size()) {
-                if (g_wlan.list[arg].profile.empty()) leaveTo(L"ms-settings:network-wifi");  // a new network needs its password: Windows asks for it
-                else { busyWifi = true; thread(wlanThread, new wstr(g_wlan.list[arg].profile)); go(P_MAIN); }
+            if (page == P_WIFI && arg < (int)g_wlan.list.size() && trying.empty()) {
+                const Net n = g_wlan.list[arg];
+                if (!n.profile.empty() || n.kind == NK_OPEN) joinNow({ n.name, n.profile, L"", n.kind, n.raw });
+                else if (n.kind == NK_OTHER) { wrong = n.name + L" uses a sign-in that does not work here."; scroll = 0; redraw(); }
+                else { go(P_KEY); want = { n.name, L"", L"", n.kind, n.raw }; field = 0; redraw(); }
+            }
+            if (page == P_BT && arg < (int)devs.size() && trying.empty()) {
+                const Dev d = devs[arg];
+                if (!d.mine) leaveTo(L"ms-settings:bluetooth");  // Windows shows the code and asks
+                else if (d.audio) { trying = d.name; tryBt = true; wrong.clear(); thread(btThread, new Link{ d.box, !d.on }); redraw(); }
             }
             break;
         }
@@ -510,7 +1047,8 @@ struct Quick : Pane {
         redraw();
     }
     static void light(int i, float v) {
-        if (i < 0 || i >= (int)g_light.size()) return;
+        if (i < 0) { for (int k = 0; k < (int)g_light.size(); k++) if (g_light[k].can()) light(k, v); return; }
+        if ( i >= (int)g_light.size()) return;
         const Light& l = g_light[i];
         const int n = l.lo + (int)roundf(max(0.f, min(1.f, v)) * (l.hi - l.lo));
         if (n != l.now) setLight(i, n);
@@ -518,10 +1056,46 @@ struct Quick : Pane {
     void wheel(int d) override {
         if (page != P_MAIN) { scroll = max(0.f, min(tall, scroll - d * .5f)); redraw(); return; }
         if ((hot.id == Q_VOL || hot.id == Q_MUTE) && g_vol >= 0) drag(Q_VOL, max(0.f, min(1.f, g_vol + d / 6000.f)), true);
-        if (hot.id == Q_LIGHT && hot.arg < (int)g_light.size()) { const Light& l = g_light[hot.arg]; light(hot.arg, (float)(l.now - l.lo) / (l.hi - l.lo) + d / 2400.f); redraw(); }
     }
-    bool key(WPARAM k) override { if ((k == VK_ESCAPE || k == VK_BACK) && page != P_MAIN) { go(P_MAIN); return true; } return false; }
-    void tick() override { if (!held.id && readSound()) redraw(); }
+    void paste() {
+        if (!OpenClipboard(wnd)) return;
+        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (auto t = (const wchar_t*)GlobalLock(h)) { for (; *t && *t != '\r' && *t != '\n' && line().size() < most(); t++) line() += *t; GlobalUnlock(h); }
+        CloseClipboard();
+    }
+    void type(wchar_t c) override {
+        if (page != P_KEY || !trying.empty()) return;
+        if (c == 8) { if (!line().empty()) line().pop_back(); }
+        else if (c == 127) line().clear();  // Ctrl+Backspace
+        else if (c == 22) paste();
+        else if (c >= 32 && line().size() < most()) line() += c;
+        else return;
+        wrong.clear(); caret = true; redraw();
+    }
+    bool key(WPARAM k) override {
+        if (page == P_KEY && k == VK_BACK) return true;
+        if (page == P_KEY && byUser(want.kind) && trying.empty()) {
+            const int n = fields();
+            const bool back = k == VK_UP || (k == VK_TAB && GetKeyState(VK_SHIFT) < 0);
+            if (back || k == VK_TAB || k == VK_DOWN || (k == VK_RETURN && !okKey())) { field = (field + (back ? n - 1 : 1)) % n; caret = true; redraw(); return true; }
+        }
+        if (page == P_KEY && k == VK_RETURN) { act(Q_JOIN, 0); return true; }
+        if (k == VK_F5 && page == P_WIFI && g_radio.wifi == 1) { search(); return true; }
+        if ((k == VK_ESCAPE || k == VK_BACK) && page != P_MAIN) { act(Q_BACK, 0); return true; }
+        return false;
+    }
+    void tick() override {
+        if (!held.id && readSound()) redraw();
+        if (page == P_KEY) { caret = !caret; redraw(); }
+        if (seek) {
+            if (GetTickCount64() > seek) { seek = 0; redraw(); }
+            if (page == P_WIFI && ticks % 2 && g_radio.wifi == 1 && trying.empty() && !held.id) thread(wlanThread, LOOK);
+        }
+        if (++ticks % 10 == 0 && !seek && trying.empty() && !held.id && hot.id != Q_ROW) {  // the list stays fresh while it is open, but not under the mouse
+            if (page == P_WIFI && g_radio.wifi == 1) thread(wlanThread);
+            if (page == P_BT && g_radio.bt == 1) thread(btThread);
+        }
+        if (page == P_BT && !held.id && ticks % 2 == 0) redraw();
+    }
 };
 static Quick g_quick;
 
@@ -630,32 +1204,66 @@ static Calendar g_cal;
 
 // ================================================================ tray icons that are not always in view
 struct Tray : Pane {
-    enum { COLS = 5 };
-    std::vector<TrayItem> all;
+    enum { COLS = 5, T_ICON = 1, T_EDIT };
+    std::vector<TrayItem> all, dock;   // hidden; straight in the dock
     POINT at = {};
-    int rows = 1;
+    int rows = 1, moving = 0;          // moving = the id of the icon that is dragged
+    bool edit = false;                 // both kinds are shown, and a click moves an icon to the other one
+    float cut = 0;                     // where the hidden ones begin then
     void read() {
-        for (auto& t : all) t.img.release();
-        all.clear();
-        for (auto& t : trayItems((int)roundf(18 * S))) if (t.front) t.img.release(); else all.push_back(t);
+        for (auto* v : { &all, &dock }) { for (auto& t : *v) t.img.release(); v->clear(); }
+        for (auto& t : trayItems((int)roundf(18 * S))) (t.front ? dock : all).push_back(t);
     }
-    int lines() const { return max(1, ((int)all.size() + COLS - 1) / COLS); }
-    void open() {
+    int lines() const { return max(1, ((int)(all.size() + (edit ? dock.size() : 0)) + COLS - 1) / COLS); }
+    bool fits() const { return edit ? lines() <= rows : lines() == rows; }
+    void open() { edit = false; lay(); }
+    void lay() {
         read();
         rows = lines();
-        const float W = 24.f + COLS * 44, H = 52.f + rows * 44;
+        const float W = 24.f + COLS * 44, H = edit ? 60.f + 2 * (24 + rows * 44) : 52.f + rows * 44;
         show(W, H, at.x - (int)(W / 2 * S), at.y - (int)(H * S), 20, true);
     }
-    void paint(Surf& s) override {
-        wstr name = all.empty() ? L"No tray icons" : L"Tray Icons";
-        for (int i = 0; i < (int)all.size() && i < rows * COLS; i++) {
-            const float x = 12 + (i % COLS) * 44.f, y = 12 + (i / COLS) * 44.f;
-            if (zone(x, y, 44, 44, 1, all[i].id)) { roundRect(s, x + 2, y + 2, 40, 40, 11, plate(1.5f)); name = all[i].tip; }
-            const Surf& p = all[i].img;
-            glassPic(s, p, (int)roundf((x + 22) * S - p.w / 2.f), (int)roundf((y + 22) * S - p.h / 2.f), darkInk);
+    void grid(Surf& s, const std::vector<TrayItem>& v, float top, wstr& name) {
+        for (int i = 0; i < (int)v.size() && i < rows * COLS; i++) {
+            const float x = 12 + (i % COLS) * 44.f, y = top + (i / COLS) * 44.f;
+            if (zone(x, y, 44, 44, T_ICON, v[i].id, SL_CARRY)) { roundRect(s, x + 2, y + 2, 40, 40, 11, plate(1.5f)); name = v[i].tip; }
+            const Surf& p = v[i].img;
+            if (v[i].id != moving) glassPic(s, p, (int)roundf((x + 22) * S - p.w / 2.f), (int)roundf((y + 22) * S - p.h / 2.f));
         }
-        text(s, name, 14, h - 33, w - 28, ink(.8f), font(12, 500, AL_CENTER));
     }
+    void paint(Surf& s) override {
+        wstr name = edit ? L"Click or drag to move" : all.empty() ? L"No hidden icons" : L"Hidden Icons";
+        if (edit) {
+            cut = 12 + 24 + rows * 44.f + 4;
+            for (int i = 0; i < 2; i++) {
+                const float y = i ? cut + 4 : 12;
+                text(s, i ? L"Hidden" : L"In the Dock", 18, y, w - 36, ink(.7f), font(12, 600));
+                if ((i ? all : dock).empty()) text(s, L"None", 18, y + 34, w - 36, ink(.45f), font(12));
+                grid(s, i ? all : dock, y + 22, name);
+            }
+            fillRect(s, 16, cut - 2, w - 32, 1, ink(.13f));
+        } else grid(s, all, 12, name);
+        text(s, name, 18, h - 33, w - 88, ink(.8f), font(12, 500));
+        roundRect(s, w - 62, h - 39, 50, 28, 10, edit ? Col{ 0x0A84FF, 1 } : plate(zone(w - 62, h - 39, 50, 28, T_EDIT) ? 1.9f : 1));
+        if (edit) zone(w - 62, h - 39, 50, 28, T_EDIT);
+        text(s, edit ? L"Done" : L"Edit", w - 62, h - 33, 50, edit ? Col{ 0xFFFFFF, 1 } : ink(), font(12, 600, AL_CENTER));
+    }
+    const TrayItem* of(int id) const { for (auto* v : { &all, &dock }) for (auto& t : *v) if (t.id == id) return &t; return 0; }
+    void carry(float x, float y, int how) override {
+        const int id = held.arg;
+        const TrayItem* t = of(id);
+        const bool front = t && t->front;
+        POINT p;
+        GetCursorPos(&p);
+        const bool over = dockTrayOver(p, how == 0 && t && !front);
+        if (how == 0 && t) { glassCarry(&t->img, p); if (moving != id) { moving = id; redraw(); } return; }
+        glassCarry(0, p);
+        moving = 0;
+        const bool in = x >= 0 && y >= 0 && x < w && y < h, to = over ? true : in && edit ? y < cut : front;
+        redraw();
+        if (how == 1 && t && to != front) trayMove(id, to);
+    }
+    void closed() override { if (moving) { moving = 0; glassCarry(0, {}); dockTrayOver({}, false); } }
     // The program takes the focus to show its menu. The icons stay until that is over, as in Windows.
     ULONGLONG asked = 0;
     DWORD who = 0;                     // the program that has the focus now
@@ -663,8 +1271,12 @@ struct Tray : Pane {
     static bool pressed() { bool b = false; for (int k : { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON }) if (GetAsyncKeyState(k) & 0x8001) b = true; return b; }  // also between two looks
     static bool usual(HWND h) { return IsWindowVisible(h) && !IsIconic(h) && (GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION; }  // a window, not a menu
     void ask(int id, int button) { asked = GetTickCount64(); who = 0; down = chosen = false; pressed(); trayClick(id, button); }
-    void act(int, int id) override { ask(id, TR_LEFT); }  // a second click may follow
-    void context(int, int id) override { ask(id, TR_RIGHT); }
+    void act(int what, int id) override {
+        if (what == T_EDIT) { edit = !edit; lay(); }
+        else if (!edit) ask(id, TR_LEFT);  // a second click may follow
+        else if (const TrayItem* t = of(id)) trayMove(id, !t->front);
+    }
+    void context(int what, int id) override { if (what == T_ICON && !edit) ask(id, TR_RIGHT); }
     bool stays() override { return GetTickCount64() - asked < 3000; }
     void watch() override {
         HWND f = GetForegroundWindow();
@@ -692,7 +1304,7 @@ static Tray g_trayPane;
 void panelTray() {
     if (!g_trayPane.wnd) return;
     g_trayPane.read();
-    if (g_trayPane.lines() != g_trayPane.rows && GetForegroundWindow() == g_trayPane.wnd) g_trayPane.open(); else g_trayPane.redraw();
+    if (!g_trayPane.fits() && !g_trayPane.moving && GetForegroundWindow() == g_trayPane.wnd) g_trayPane.lay(); else g_trayPane.redraw();
 }
 
 static void tellUnread() { int k = 0; for (auto& n : g_notes) k += n.fresh; dockUnread(k); }
@@ -716,7 +1328,7 @@ void panelSeen(const wstr& aumid, const wstr& exe, const wstr& name) {
 }
 
 // ================================================================ Start
-struct Prog { wstr name, id, low; int key = 0, asked = 0, cat = 0; unsigned used = 0; Surf icon, mini; };  // id = its name in the list of installed apps
+struct Prog { wstr name, id, low; int key = 0, asked = 0, cat = 0; unsigned used = 0; bool junk = false; Surf icon, mini, small28; };  // id = its name in the list of installed apps
 static std::vector<Prog> g_progs;
 static int g_progKey = 1;
 static const GUID ID_ShellItem = { 0x43826d1e, 0xe718, 0x42ee, { 0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe } }, ID_EnumItems = { 0x70629033, 0xe363, 0x4a28, { 0xa5, 0x67, 0x0d, 0xb7, 0x80, 0x06, 0xe6, 0xd7 } }, BH_Enum = { 0x94f60519, 0x2850, 0x4924, { 0xaa, 0x5a, 0xd1, 0x5e, 0x84, 0x86, 0x80, 0x39 } };
@@ -744,6 +1356,38 @@ static void readUsed(std::vector<Prog>& v) {  // Windows counts itself how often
     }
 }
 static int guessCat(const wstr& name, const wstr& id);
+// Things from the Start menu that are not apps: documents, web links, uninstallers. Search still finds them.
+static bool notApp(const wstr& low, const wstr& id) {
+    if (id.find(L'!') != wstr::npos) return false;  // from the store
+    const wstr p = lower(id);
+    if (!p.compare(0, 5, L"http:") || !p.compare(0, 6, L"https:") || !p.compare(0, 5, L"file:") || !p.compare(0, 7, L"mailto:")) return true;
+    const size_t cut = p.rfind(L'\\'), dot = p.rfind(L'.');
+    if (cut != wstr::npos) {
+        const wstr e = dot != wstr::npos && dot > cut ? p.substr(dot) : L"";
+        bool runs = false;
+        for (auto x : { L".exe", L".msc", L".lnk", L".bat", L".cmd", L".com", L".cpl", L".jar", L".appref-ms" }) runs |= e == x;
+        if (!runs) return true;
+    }
+    const wstr n = L" " + low + L" ";
+    for (auto x : { L"uninstall", L"uninstaller", L"readme", L"read me", L"manual", L"manuals", L"help", L"documentation", L"website", L"web site", L"homepage", L"home page", L"release notes", L"changelog", L"change log", L"license", L"what's new", L"faq" })
+        for (size_t at = n.find(x), z = wcslen(x); at != wstr::npos; at = n.find(x, at + 1)) if (!IsCharAlphaNumericW(n[at - 1]) && !IsCharAlphaNumericW(n[at + z])) return true;
+    return false;
+}
+static void windowsTools(std::vector<Prog>& v) {  // Services, Event Viewer...: Windows keeps them behind one entry, Windows Tools
+    bool one = false;
+    for (auto& p : v) one |= lower(p.id).find(L"administrativetools") != wstr::npos;
+    if (!one) return;
+    for (int dir : { CSIDL_COMMON_ADMINTOOLS, CSIDL_ADMINTOOLS }) {
+        wchar_t d[MAX_PATH];
+        auto where = SYS("shell32.dll", SHGetFolderPathW);
+        if (!where || FAILED(where(0, dir, 0, 0, d))) continue;
+        WIN32_FIND_DATAW f;
+        HANDLE h = FindFirstFileW((wstr(d) + L"\\*.lnk").c_str(), &f);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do { wstr n = lower(f.cFileName); n.resize(n.size() - 4); for (auto& p : v) if (p.low == n) p.junk = true; } while (FindNextFileW(h, &f));
+        FindClose(h);
+    }
+}
 static DWORD WINAPI appsThread(void*) {
     SYS("ole32.dll", CoInitializeEx)(0, COINIT_APARTMENTTHREADED);
     auto* out = new std::vector<Prog>;
@@ -754,13 +1398,14 @@ static DWORD WINAPI appsThread(void*) {
         while (e->Next(1, &i, 0) == S_OK && i) {
             auto get = [&](SIGDN k) { LPWSTR n = 0; wstr r; if (SUCCEEDED(i->GetDisplayName(k, &n)) && n) { r = n; SYS("ole32.dll", CoTaskMemFree)(n); } return r; };
             Prog p;
-            p.name = get(SIGDN_NORMALDISPLAY); p.id = get(SIGDN_PARENTRELATIVEPARSING); p.low = lower(p.name); p.cat = guessCat(p.name, p.id);
+            p.name = get(SIGDN_NORMALDISPLAY); p.id = get(SIGDN_PARENTRELATIVEPARSING); p.low = lower(p.name); p.cat = guessCat(p.name, p.id); p.junk = notApp(p.low, p.id);
             if (!p.name.empty() && !p.id.empty()) out->push_back(p);
             drop(i);
         }
     }
     drop(e); drop(f);
     readUsed(*out);
+    windowsTools(*out);
     std::sort(out->begin(), out->end(), [](const Prog& a, const Prog& b) { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a.name.c_str(), -1, b.name.c_str(), -1, 0, 0, 0) == CSTR_LESS_THAN; });
     SYS("ole32.dll", CoUninitialize)();
     answer(WM_P_APPS, out);
@@ -774,6 +1419,8 @@ static std::vector<wstr> g_hidden;
 static std::vector<std::pair<wstr, int>> g_moved;  // id, category
 static bool g_ownHome;        // the user changed Home; until then it holds what is used most
 static int g_view;
+static int g_cols = 6, g_high = 620;  // the size of Start: icons side by side, height
+enum { COLS_MIN = 5, COLS_MAX = 12, HIGH_MIN = 460, HIGH_MAX = 1100 };
 static wstr g_startFile;
 enum { K_GAMES, K_SOCIAL, K_WEB, K_MEDIA, K_CREATE, K_WORK, K_CODE, K_TOOLS, K_OTHER, K_COUNT };
 static const wchar_t* const CATS[] = { L"Games", L"Social", L"Internet", L"Entertainment", L"Creativity", L"Productivity", L"Developer", L"Tools", L"Other" };
@@ -805,6 +1452,7 @@ static int guessCat(const wstr& name, const wstr& id) {  // Windows knows no cat
 }
 static int catOf(const Prog& p) { for (auto& m : g_moved) if (m.first == p.id) return m.second; return p.cat; }
 static bool isHidden(const wstr& id) { return std::find(g_hidden.begin(), g_hidden.end(), id) != g_hidden.end(); }
+static bool listed(int i) { return !g_progs[i].junk && !isHidden(g_progs[i].id); }
 static int progOf(const wstr& id) { for (int i = 0; i < (int)g_progs.size(); i++) if (g_progs[i].id == id) return i; return -1; }
 
 void panelInit(const wstr& dir) {
@@ -821,6 +1469,8 @@ void panelInit(const wstr& dir) {
         const std::string k = line.substr(0, e);
         const wstr v = utf16(line.c_str() + e + 1);
         if (k == "view") g_view = max(0, min(2, (int)wcstol(v.c_str(), 0, 10)));
+        if (k == "cols") g_cols = max((int)COLS_MIN, min((int)COLS_MAX, (int)wcstol(v.c_str(), 0, 10)));
+        if (k == "height") g_high = max((int)HIGH_MIN, min((int)HIGH_MAX, (int)wcstol(v.c_str(), 0, 10)));
         if (k == "own") g_ownHome = v == L"1";
         if (v.empty()) continue;
         if (k == "app") g_home.push_back({ L"", { v }, false });
@@ -832,7 +1482,7 @@ void panelInit(const wstr& dir) {
     }
 }
 static void saveStart() {
-    std::string o = "view=" + std::to_string(g_view) + "\n";
+    std::string o = "view=" + std::to_string(g_view) + "\ncols=" + std::to_string(g_cols) + "\nheight=" + std::to_string(g_high) + "\n";
     if (g_ownHome) {
         o += "own=1\n";
         for (auto& e : g_home) { if (e.folder) o += "folder=" + utf8(e.name) + "\n"; for (auto& id : e.ids) o += (e.folder ? "in=" : "app=") + utf8(id) + "\n"; }
@@ -844,7 +1494,7 @@ static void saveStart() {
 static void firstHome() {  // nothing arranged yet: what is used most
     if (g_ownHome) return;
     std::vector<int> v;
-    for (int i = 0; i < (int)g_progs.size(); i++) if (g_progs[i].used && !isHidden(g_progs[i].id)) v.push_back(i);
+    for (int i = 0; i < (int)g_progs.size(); i++) if (g_progs[i].used && listed(i)) v.push_back(i);
     std::stable_sort(v.begin(), v.end(), [](int a, int b) { return g_progs[a].used > g_progs[b].used; });
     if (v.size() > 18) v.resize(18);
     g_home.clear();
@@ -853,7 +1503,7 @@ static void firstHome() {  // nothing arranged yet: what is used most
     g_home.clear();                // Windows does not count here (a privacy setting): a folder for every category
     for (int k = 0; k < K_COUNT; k++) {
         Entry e = { CATS[k], {}, true };
-        for (auto& p : g_progs) if (catOf(p) == k && !isHidden(p.id)) e.ids.push_back(p.id);
+        for (auto& p : g_progs) if (catOf(p) == k && !p.junk && !isHidden(p.id)) e.ids.push_back(p.id);
         if (e.ids.size() == 1) { e.name.clear(); e.folder = false; }
         if (!e.ids.empty()) g_home.push_back(e);
     }
@@ -872,10 +1522,9 @@ static Surf shrink(const Surf& a, int n) {  // a small copy, every pixel the ave
 }
 
 struct Start : Pane {
-    enum { S_APP = 1, S_TOP, S_FILES, S_SET, S_POWER, S_FIND, S_TAB, S_BOX, S_CAT, S_BACK, S_NAME, S_HIDDEN };
+    enum { S_APP = 1, S_TOP, S_FILES, S_SET, S_POWER, S_FIND, S_TAB, S_BOX, S_CAT, S_BACK, S_NAME, S_HIDDEN, S_SIZE, S_EDGE };
     enum { V_HOME, V_ALL, V_CATS };
     enum { I_NONE, I_FOLDER, I_CAT, I_HIDDEN };    // a page of its own, over the view
-    enum { COLS = 6 };
     struct Cell { int prog, entry; };              // prog -1 = a folder; entry = its place on Home or in the folder, -1 elsewhere
     wstr find, name;
     std::vector<Cell> cells;
@@ -890,16 +1539,95 @@ struct Start : Pane {
     bool onHome = false, onBack = false;
     POINT at = {};
     bool caret = true;
-    static constexpr float CW = 90, CH = 88, LIST = 106, BOX = 172, BOXH = 206;
+    static constexpr float CW = 90, CH = 88, LIST = 106, BOX = 172, BOXH = 206, LINE = 42;
+    int cols = 6;                                  // as many as there is room for on this screen
+    std::vector<POINTFLOAT> spot;                  // where each cell is, from the top of the list
+    HWND ghost = 0; int gCols = 0, gHigh = 0;      // while the size is dragged: how large it would be
 
     void open() {
         find.clear(); inside = I_NONE; naming = drag_ = false;
         build();
-        const float H = 620;
-        show(COLS * CW + 32, H, at.x - (int)((COLS * CW + 32) / 2 * S), at.y - (int)(H * S), 28, true);
+        put();
         thread(appsThread);  // something may have been installed since
     }
-    void closed() override { if (naming) endName(); drag_ = false; }
+    void fit(int& c, int& hi) const {  // not larger than the screen
+        MONITORINFO mi = { sizeof mi };
+        GetMonitorInfoW(MonitorFromPoint({ at.x, at.y - 10 }, MONITOR_DEFAULTTONEAREST), &mi);
+        const float W = (mi.rcMonitor.right - mi.rcMonitor.left) / S - 24, H = (at.y - mi.rcMonitor.top) / S - 12;
+        c = max((int)COLS_MIN, min(min((int)COLS_MAX, (int)((W - 32) / CW)), c));
+        hi = max(320, min((int)H, max((int)HIGH_MIN, min((int)HIGH_MAX, hi))));
+    }
+    void put() {
+        int hi = g_high;
+        cols = g_cols;
+        fit(cols, hi);
+        if (top.size() > (size_t)cols) top.resize(cols);
+        show(cols * CW + 32, (float)hi, at.x - (int)((cols * CW + 32) / 2 * S), at.y - (int)(hi * S), 28, true);
+    }
+    void resize(int c, int hi) {
+        fit(c, hi);
+        g_cols = c; g_high = hi;
+        saveStart();
+        const wstr f = find;                       // the same page again, in the new size
+        put();
+        find = f;
+        build(); redraw();
+    }
+    void sizing(float x, float y, int how) {       // an edge or the button is dragged: a plain sheet shows the size
+        if (how == 0) {
+            RECT r;
+            GetWindowRect(wnd, &r);
+            const float m = ceilf(PANE_EDGE * S), mx = r.left + m + x * S, my = r.top + m + y * S;
+            const bool side = held.id == S_SIZE || held.arg != 1, up = held.id == S_SIZE || held.arg == 1 || held.arg > 2;
+            gCols = side ? (int)roundf((fabsf(mx - at.x) * 2 / S - 32) / CW) : cols;
+            gHigh = up ? (int)((at.y - my) / S) / 10 * 10 : (int)h;
+            fit(gCols, gHigh);
+            const int gw = (int)((gCols * CW + 32) * S), gh = (int)(gHigh * S);
+            MONITORINFO mi = { sizeof mi };
+            GetMonitorInfoW(MonitorFromPoint({ at.x, at.y - 10 }, MONITOR_DEFAULTTONEAREST), &mi);
+            const int e = (int)(6 * S), gx = max((int)mi.rcMonitor.left + e, min((int)mi.rcMonitor.right - e - gw, (int)at.x - gw / 2));
+            if (!ghost) {
+                static bool known;
+                if (!known) {
+                    known = true;
+                    WNDCLASSW c = {};
+                    c.lpfnWndProc = DefWindowProcW; c.hInstance = GetModuleHandleW(0); c.lpszClassName = APP_ID L"Size"; c.hbrBackground = CreateSolidBrush(RGB(0x0A, 0x84, 0xFF));
+                    RegisterClassW(&c);
+                }
+                ghost = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, APP_ID L"Size", L"", WS_POPUP, gx, at.y - gh, gw, gh, 0, 0, GetModuleHandleW(0), 0);
+                if (ghost) SetLayeredWindowAttributes(ghost, 0, 90, LWA_ALPHA);
+            }
+            if (ghost) {
+                SetWindowPos(ghost, HWND_TOPMOST, gx, at.y - gh, gw, gh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetWindowRgn(ghost, CreateRoundRectRgn(0, 0, gw + 1, gh + 1, (int)(56 * S), (int)(56 * S)), TRUE);
+            }
+            return;
+        }
+        if (!ghost) return;
+        DestroyWindow(ghost); ghost = 0;
+        if (how == 1 && (gCols != cols || gHigh != (int)h)) resize(gCols, gHigh);
+    }
+    LPCWSTR cursor() override { return hot.id == S_EDGE ? hot.arg == 1 ? IDC_SIZENS : hot.arg == 3 ? IDC_SIZENWSE : hot.arg == 4 ? IDC_SIZENESW : IDC_SIZEWE : hot.id ? IDC_HAND : IDC_ARROW; }
+    bool asList() const { return g_view == V_ALL && find.empty() && inside == I_NONE; }  // names under each other, like the Start of Windows
+    static wstr letter(const Prog& p) { const wchar_t c = p.low.empty() ? L'#' : p.low[0]; return IsCharAlphaW(c) ? upper1(c) : wstr(L"#"); }
+    static wstr upper1(wchar_t c) { CharUpperBuffW(&c, 1); return wstr(1, c); }
+    float place() {                                // fills spot; the height of all cells together
+        spot.resize(cells.size());
+        if (!asList()) { for (size_t i = 0; i < cells.size(); i++) spot[i] = { 16 + (i % cols) * CW, (i / cols) * CH }; return ((cells.size() + cols - 1) / cols) * CH; }
+        const int n = lineCols();
+        float y = 0;
+        int k = 0;
+        for (size_t i = 0; i < cells.size(); i++) {
+            const bool first = !i || letter(g_progs[cells[i].prog]) != letter(g_progs[cells[i - 1].prog]);
+            if (first) { if (i) y += LINE + 4; y += 26; k = 0; }
+            else if (k == n) { k = 0; y += LINE; }
+            spot[i] = { 16 + k++ * lineW(), y };
+        }
+        return cells.empty() ? 0 : y + LINE;
+    }
+    int lineCols() const { return max(1, (int)((cols * CW) / 250)); }
+    float lineW() const { return cols * CW / lineCols(); }
+    void closed() override { if (naming) endName(); drag_ = false; if (ghost) { DestroyWindow(ghost); ghost = 0; } }
     void build() {
         cells.clear(); top.clear();
         for (auto& b : box) b.clear();
@@ -909,18 +1637,18 @@ struct Start : Pane {
         if (!f.empty()) {
             for (int late = 0; late < 2; late++) for (int pass = 0; pass < 3; pass++) for (int i = 0; i < n; i++) {  // begins with it, a word begins with it, has it anywhere; hidden ones last
                 const size_t p = g_progs[i].low.find(f), q = g_progs[i].low.find(L" " + f);
-                if (p != wstr::npos && pass == (p == 0 ? 0 : q != wstr::npos ? 1 : 2) && late == (int)isHidden(g_progs[i].id)) cells.push_back({ i, -1 });
+                if (p != wstr::npos && pass == (p == 0 ? 0 : q != wstr::npos ? 1 : 2) && late == (int)!listed(i)) cells.push_back({ i, -1 });
             }
         } else if (inside == I_FOLDER) {
             for (int k = 0; k < (int)g_home[who].ids.size(); k++) { const int i = progOf(g_home[who].ids[k]); if (i >= 0) cells.push_back({ i, k }); }
         } else if (inside == I_HIDDEN) {
             for (int i = 0; i < n; i++) if (isHidden(g_progs[i].id)) cells.push_back({ i, -1 });
         } else if (inside == I_CAT) {
-            for (int i = 0; i < n; i++) if (catOf(g_progs[i]) == who && !isHidden(g_progs[i].id)) cells.push_back({ i, -1 });
+            for (int i = 0; i < n; i++) if (catOf(g_progs[i]) == who && listed(i)) cells.push_back({ i, -1 });
         } else if (g_view == V_HOME) {
             for (int k = 0; k < (int)g_home.size(); k++) { const int i = g_home[k].folder ? -1 : progOf(g_home[k].ids[0]); if (i >= 0 || g_home[k].folder) cells.push_back({ i, k }); }
         } else {
-            for (int i = 0; i < n; i++) if (!isHidden(g_progs[i].id)) {
+            for (int i = 0; i < n; i++) if (listed(i)) {
                 if (g_view == V_ALL) cells.push_back({ i, -1 });
                 if (g_view == V_ALL && g_progs[i].used) top.push_back(i);
                 if (g_view == V_CATS) box[catOf(g_progs[i])].push_back(i);
@@ -928,13 +1656,14 @@ struct Start : Pane {
             auto more = [](int a, int b) { return g_progs[a].used > g_progs[b].used; };
             std::stable_sort(top.begin(), top.end(), more);
             for (auto& b : box) std::stable_sort(b.begin(), b.end(), more);
-            if (top.size() > COLS) top.resize(COLS);
+            if (top.size() > (size_t)cols) top.resize(cols);
+            if (g_view == V_ALL) std::stable_partition(cells.begin(), cells.end(), [](const Cell& c) { return letter(g_progs[c.prog]) == L"#"; });
         }
         sel = f.empty() || cells.empty() ? -1 : 0;
         scroll = 0;
     }
     void again() { const float at = scroll; build(); scroll = at; redraw(); }  // same place after a change
-    void icon(Prog& p) { const int n = (int)roundf(40 * S); if (p.asked != n) { p.asked = n; p.icon.release(); p.mini.release(); deskAskIcon(g_msg, p.key, L"shell:AppsFolder\\" + p.id, n); } }
+    void icon(Prog& p) { const int n = (int)roundf(40 * S); if (p.asked != n) { p.asked = n; p.icon.release(); p.mini.release(); p.small28.release(); deskAskIcon(g_msg, p.key, L"shell:AppsFolder\\" + p.id, n); } }
     void minis(Surf& s, const std::vector<int>& v, size_t from, float x, float y, float size) {  // four small icons in a plate
         roundRect(s, x, y, size, size, size * .28f, ink(.17f), ink(.1f));
         for (size_t k = 0; k < 4 && from + k < v.size(); k++) {
@@ -942,14 +1671,13 @@ struct Start : Pane {
             icon(p);
             const float g = (size - 32) / 3;
             if (p.icon.p && !p.mini.p) p.mini = shrink(p.icon, (int)roundf(16 * S));
-            if (p.mini.p && glassLost(p.mini, darkInk)) roundRect(s, x + g + (k % 2) * (16 + g) - 1.5f, y + g + (k / 2) * (16 + g) - 1.5f, 19, 19, 5, glassUnder(darkInk));
             if (p.mini.p) blit(s, p.mini, (int)roundf((x + g + (k % 2) * (16 + g)) * S), (int)roundf((y + g + (k / 2) * (16 + g)) * S), 1);
         }
     }
     void face(Surf& s, int i, float x, float y) {  // 40 x 40
         Prog& p = g_progs[i];
         icon(p);
-        if (p.icon.p) { if (glassLost(p.icon, darkInk)) roundRect(s, x - 3, y - 3, 46, 46, 13, glassUnder(darkInk)); blit(s, p.icon, (int)roundf(x * S), (int)roundf(y * S), 1); }
+        if (p.icon.p) blit(s, p.icon, (int)roundf(x * S), (int)roundf(y * S), 1);
         else roundRect(s, x, y, 40, 40, 11, plate());
     }
     std::vector<int> content(int entry) const { std::vector<int> v; for (auto& id : g_home[entry].ids) { const int i = progOf(id); if (i >= 0) v.push_back(i); } return v; }
@@ -962,6 +1690,18 @@ struct Start : Pane {
         TextOpt o = font(11.5f, 500, AL_CENTER);
         o.maxLines = 2;
         text(s, c.prog < 0 ? g_home[c.entry].name : g_progs[c.prog].name, x + 6, y + 53, CW - 12, ink(.95f), o);
+    }
+    void line(Surf& s, int i, float x, float y) {  // an app on the list of all
+        const float W = lineW();
+        if ((y + LINE) * S < s.cy0 || y * S > s.cy1) return;
+        if (zone(x, y, W, LINE, S_APP, i, SL_CARRY) || i == sel) roundRect(s, x + 2, y + 1, W - 4, LINE - 2, 11, plate(i == sel ? 2 : 1.3f));
+        if (drag_ && held.id == S_APP && held.arg == i) return;
+        Prog& p = g_progs[cells[i].prog];
+        icon(p);
+        if (p.icon.p && !p.small28.p) p.small28 = shrink(p.icon, (int)roundf(28 * S));
+        if (p.small28.p) blit(s, p.small28, (int)roundf((x + 10) * S), (int)roundf((y + 7) * S), 1);
+        else roundRect(s, x + 10, y + 7, 28, 28, 8, plate());
+        text(s, p.name, x + 50, y + 12, W - 60, ink(.95f), font(13, 500));
     }
     void tabs(Surf& s) {
         const float y = 64;
@@ -985,16 +1725,22 @@ struct Start : Pane {
             const float x = 19 + i * W;
             const bool h = zone(x, y, W, 32, S_TAB, i), lit = onHome && i == V_HOME;
             if (lit) roundRect(s, x, y + 3, W, 26, 13, { 0x0A84FF, .95f });
-            else if (i == g_view) roundRect(s, x, y + 3, W, 26, 13, darkInk ? Col{ 0xFFFFFF, .75f } : Col{ 0xFFFFFF, .26f });
+            else if (i == g_view) roundRect(s, x, y + 3, W, 26, 13, { 0xFFFFFF, .26f });
             text(s, NAME[i], x, y + 8, W, lit ? Col{ 0xFFFFFF, 1 } : ink(i == g_view || h ? 1 : .7f), font(12.5f, i == g_view ? 700 : 500, AL_CENTER));
         }
+    }
+    int boxCols() const { return max(2, (int)((cols * CW + 12) / (BOX + 12))); }
+    POINTFLOAT boxAt(int n) const {                // the n-th category, from the top of the list
+        const int c = boxCols();
+        const float g = min(40.f, (cols * CW - c * BOX) / (c - 1)), x = 16 + (cols * CW - c * BOX - (c - 1) * g) / 2;
+        return { x + (n % c) * (BOX + g), (n / c) * BOXH };
     }
     void boxes(Surf& s, float& y) {
         int n = 0;
         for (int k = 0; k < K_COUNT; k++) {
             auto& b = box[k];
             if (b.empty()) continue;
-            const float x = 16 + (n % 3) * (BOX + 12), t = y + (n / 3) * BOXH;
+            const float x = boxAt(n).x, t = y + boxAt(n).y;
             n++;
             if ((t + BOXH) * S < s.cy0 || t * S > s.cy1) continue;
             const bool h = zone(x, t, BOX, BOXH - 8, S_CAT, k);
@@ -1014,13 +1760,17 @@ struct Start : Pane {
                 text(s, g_progs[b[j]].name, cx + 4, cy + 55, 68, ink(.9f), font(10.5f, 500, AL_CENTER));
             }
         }
-        y += (n + 2) / 3 * BOXH;
+        y += (n + boxCols() - 1) / boxCols() * BOXH;
     }
     void paint(Surf& s) override {
-        roundRect(s, 16, 16, w - 32, 38, 19, ink(.12f), ink(.12f));
+        for (int i = 0; i < 3; i++) zone(i == 2 ? w - 6 : 0, 0, i == 1 ? w : 6, i == 1 ? 7 : h, S_EDGE, i, SL_CARRY);  // left, top, right
+        for (int i = 0; i < 2; i++) zone(i ? w - 20 : 0, 0, 20, 20, S_EDGE, 3 + i, SL_CARRY);  // the corners
+        if (zone(w - 54, 16, 38, 38, S_SIZE, 0, SL_CARRY)) roundRect(s, w - 54, 16, 38, 38, 19, plate(1.6f));
+        glassIcon(s, IC_SIZE, w - 45, 25, 20, ink(.85f));
+        roundRect(s, 16, 16, w - 78, 38, 19, ink(.12f), ink(.12f));
         glassIcon(s, IC_SEARCH, 29, 26, 18, ink(.7f));
-        const float tw = find.empty() ? 0 : textSize(find, w - 110, font(14, 500)).cx / S;
-        text(s, find.empty() ? L"Type to search" : find, 56, 25, w - 90, ink(find.empty() ? .5f : 1), font(14, 500));
+        const float tw = find.empty() ? 0 : textSize(find, w - 156, font(14, 500)).cx / S;
+        text(s, find.empty() ? L"Type to search" : find, 56, 25, w - 136, ink(find.empty() ? .5f : 1), font(14, 500));
         if (caret && !find.empty()) fillRect(s, 57 + tw, 27, 1.5f, 17, ink(.9f));
         tabs(s);
         const float end = h - 60;
@@ -1032,18 +1782,24 @@ struct Start : Pane {
             y += 24;
             for (int i = 0; i < (int)top.size(); i++) cell(s, { top[i], -1 }, 16 + i * CW, y, S_TOP, i, false);
             y += CH + 6;
-            text(s, L"All Apps", 24, y + 4, 200, ink(.65f), font(12, 600));
-            y += 24;
+            y += 2;
         }
         gridTop = y + scroll - LIST;
         if (cats) boxes(s, y);
+        const float all = place();
+        const bool names = asList();
         for (int i = 0; i < (int)cells.size(); i++) {
-            const float x = 16 + (i % COLS) * CW, cy = y + (i / COLS) * CH;
+            const float x = spot[i].x, cy = y + spot[i].y;
+            if (names) {
+                if (!i || letter(g_progs[cells[i].prog]) != letter(g_progs[cells[i - 1].prog])) text(s, letter(g_progs[cells[i].prog]), 28, cy - 21, 60, ink(.7f), font(13, 700));
+                line(s, i, x, cy);
+                continue;
+            }
             cell(s, cells[i], x, cy, S_APP, i, i == sel || (drag_ && i == join));
             if (drag_ && i == gap) roundRect(s, x - 1.5f, cy + 8, 3, CH - 20, 1.5f, { 0x0A84FF, 1 });
         }
-        if (drag_ && gap == (int)cells.size() && gap) { const float x = 16 + ((gap - 1) % COLS + 1) * CW; roundRect(s, x - 1.5f, y + ((gap - 1) / COLS) * CH + 8, 3, CH - 20, 1.5f, { 0x0A84FF, 1 }); }
-        y += ((cells.size() + COLS - 1) / COLS) * CH;
+        if (drag_ && gap == (int)cells.size() && gap) roundRect(s, spot[gap - 1].x + CW - 1.5f, y + spot[gap - 1].y + 8, 3, CH - 20, 1.5f, { 0x0A84FF, 1 });
+        y += all;
         TextOpt note = font(13);
         note.maxLines = 4;
         if (g_progs.empty()) text(s, L"One moment...", 24, y + 8, 300, ink(.6f), note);
@@ -1061,10 +1817,11 @@ struct Start : Pane {
         fillRect(s, 16, end, w - 32, 1, ink(.13f));
         const float by = end + 11;
         if (!find.empty()) {
-            const bool hh = zone(16, by, 330, 38, S_FIND);
-            roundRect(s, 16, by, 330, 38, 13, plate(hh ? 1.7f : 1));
+            const float fw = min(330.f, w - 172);
+            const bool hh = zone(16, by, fw, 38, S_FIND);
+            roundRect(s, 16, by, fw, 38, 13, plate(hh ? 1.7f : 1));
             glassIcon(s, IC_SEARCH, 28, by + 11, 16, ink(.8f));
-            text(s, L"Search files for \"" + find + L"\"", 52, by + 11, 282, ink(), font(12.5f, 500));
+            text(s, L"Search files for \"" + find + L"\"", 52, by + 11, fw - 48, ink(), font(12.5f, 500));
         } else {
             const wstr n = user();
             circle(s, 36, by + 19, 16, 0, { 0x0A84FF, 1 });
@@ -1118,6 +1875,7 @@ struct Start : Pane {
         changed(); again();
     }
     void carry(float x, float y, int how) override {
+        if (held.id == S_SIZE || held.id == S_EDGE) { sizing(x, y, how); return; }
         if (how == 0 && !drag_) {
             if (held.id == S_APP && held.arg < (int)cells.size()) what = cells[held.arg];
             else if (held.id == S_TOP && held.arg < (int)top.size()) what = { top[held.arg], -1 };
@@ -1133,14 +1891,14 @@ struct Start : Pane {
         if (y >= 58 && y < 100) { if (inside != I_NONE && find.empty()) onBack = folder && x < 60; else if (plain && x >= 19 && x < 131) onHome = !home && what.prog >= 0; }
         else if (list && (home || folder)) {
             const float gx = (x - 16) / CW, gy = (y - LIST + scroll - gridTop) / CH;
-            const int n = (int)cells.size(), col = max(0, min((int)COLS - 1, (int)floorf(gx))), i = max(0, (int)floorf(gy)) * COLS + col;
+            const int n = (int)cells.size(), col = max(0, min(cols - 1, (int)floorf(gx))), i = max(0, (int)floorf(gy)) * cols + col;
             const float f = gx - col;
             if (i >= n) gap = n;
             else if (home && what.prog >= 0 && cells[i].entry != what.entry && f > .24f && f < .76f) join = i;
             else gap = i + (f > .5f);
         } else if (list && plain && g_view == V_CATS) {
             int n = 0;
-            for (int k = 0; k < K_COUNT; k++) if (!box[k].empty()) { const float bx = 16 + (n % 3) * (BOX + 12), t = LIST - scroll + (n / 3) * BOXH; n++; if (x >= bx && x < bx + BOX && y >= t && y < t + BOX) onCat = k; }
+            for (int k = 0; k < K_COUNT; k++) if (!box[k].empty()) { const float bx = boxAt(n).x, t = LIST - scroll + boxAt(n).y; n++; if (x >= bx && x < bx + BOX && y >= t && y < t + BOX) onCat = k; }
         }
         if (how) { drag_ = false; if (how == 1) drop(); join = gap = onCat = -1; onHome = onBack = false; if (wnd) redraw(); return; }
         redraw();
@@ -1197,6 +1955,17 @@ struct Start : Pane {
         if (id == S_FILES) { close(); deskOpen(L"explorer.exe", 0); }
         if (id == S_SET) { close(); deskOpen(L"ms-settings:", 0); }
         if (id == S_FIND) files();
+        if (id == S_SIZE) {
+            static const struct { const wchar_t* name; int c, hi; } SIZES[] = { { L"Small", 5, 520 }, { L"Medium", 6, 620 }, { L"Large", 8, 760 }, { L"Extra Large", 10, 900 } };
+            std::vector<MenuItem> m;
+            for (int i = 0; i < 4; i++) m.push_back({ i + 1, SIZES[i].name, L"", false, SIZES[i].c == g_cols && SIZES[i].hi == g_high });
+            m.push_back({}); m.push_back({ 9, L"Or drag an edge of Start", L"", true });
+            RECT r;
+            GetWindowRect(wnd, &r);
+            const int c = glassMenu(m, { r.right - (int)((PANE_EDGE + 200) * S), r.top + (int)((PANE_EDGE + 58) * S) });
+            if (menuGone() || c < 1 || c > 4) return;
+            resize(SIZES[c - 1].c, SIZES[c - 1].hi);
+        }
         if (id == S_POWER) {
             enum { X_LOCK = 1, X_SLEEP, X_RESTART, X_OFF, X_OUT };
             std::vector<MenuItem> m = { { X_LOCK, L"Lock" }, { X_SLEEP, L"Sleep" }, {}, { X_RESTART, L"Restart" }, { X_OFF, L"Shut Down" }, {}, { X_OUT, L"Sign Out" } };
@@ -1296,10 +2065,22 @@ struct Start : Pane {
         if (inside != I_NONE && find.empty() && (k == VK_ESCAPE || k == VK_BACK)) { back(); eat = k == VK_BACK; return true; }
         if (k == VK_TAB && find.empty() && inside == I_NONE) { act(S_TAB, (g_view + (GetKeyState(VK_SHIFT) < 0 ? 2 : 1)) % 3); return true; }
         if (k == VK_RETURN) { if (sel >= 0 && sel < (int)cells.size()) go(cells[sel]); else if (!find.empty()) files(); return true; }
-        const int step = k == VK_RIGHT ? 1 : k == VK_LEFT ? -1 : k == VK_DOWN ? COLS : k == VK_UP ? -COLS : 0;
-        if (!step || cells.empty()) return false;
-        sel = sel < 0 ? 0 : max(0, min((int)cells.size() - 1, sel + step));
-        const float y = gridTop + (sel / COLS) * CH, room = h - 60 - LIST;
+        if ((k != VK_RIGHT && k != VK_LEFT && k != VK_DOWN && k != VK_UP) || cells.empty()) return false;
+        place();
+        if (sel < 0 || sel >= (int)cells.size()) sel = 0;
+        else if (k == VK_RIGHT || k == VK_LEFT) sel = max(0, min((int)cells.size() - 1, sel + (k == VK_RIGHT ? 1 : -1)));
+        else {                                     // the nearest one on the next line
+            int best = -1;
+            const POINTFLOAT a = spot[sel];
+            for (int i = 0; i < (int)spot.size(); i++) {
+                const float d = k == VK_DOWN ? spot[i].y - a.y : a.y - spot[i].y;
+                if (d < 1) continue;
+                const float b = best < 0 ? 1e9f : fabsf(spot[best].y - a.y);
+                if (d < b - .5f || (d < b + .5f && fabsf(spot[i].x - a.x) < fabsf(spot[best].x - a.x))) best = i;
+            }
+            if (best >= 0) sel = best;
+        }
+        const float y = gridTop + spot[sel].y, room = h - 60 - LIST, CH = asList() ? LINE : Start::CH;
         if (y < scroll) scroll = y;
         if (y + CH > scroll + room) scroll = y + CH - room;
         redraw();
@@ -1328,15 +2109,17 @@ static Start g_start;
 // ================================================================ answers from the threads
 static LRESULT CALLBACK msgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
-    case WM_P_RADIO: g_radio = *(Radios*)l; delete (Radios*)l; g_quick.busyWifi = g_quick.busyBt = false; g_quick.redraw(); return 0;
-    case WM_P_WLAN: g_wlan = *(Wlan*)l; delete (Wlan*)l; g_quick.busyWifi = false; g_quick.redraw(); return 0;
-    case WM_P_BT: g_bt = *(std::vector<Device>*)l; delete (std::vector<Device>*)l; g_quick.redraw(); return 0;
+    case WM_P_RADIO: g_radio = *(Radios*)l; delete (Radios*)l; if (g_quick.busyWifi) thread(wlanThread); if (g_quick.busyBt) thread(btThread); g_quick.busyWifi = g_quick.busyBt = false; g_quick.redraw(); return 0;
+    case WM_P_WLAN: g_wlan = *(Wlan*)l; delete (Wlan*)l; if (g_wlan.tried) g_quick.joined(!g_wlan.failed); g_quick.redraw(); return 0;
+    case WM_P_PLACE: { const bool ok = *(bool*)l; delete (bool*)l; g_quick.place(ok); return 0; }
+    case WM_P_BT: { auto* v = (Paired*)l; g_bt = v->list; if (v->tried) g_quick.linked(!v->failed); delete v; g_quick.redraw(); return 0; }
+    case WM_P_NEAR: InterlockedExchange(&g_near.told, 0); if (g_quick.wnd && g_quick.page == Quick::P_BT && g_quick.hot.id != Quick::Q_ROW) g_quick.redraw(); return 0;  // lines do not jump away under the mouse
     case WM_P_LIGHT: {
         auto* v = (std::vector<Light>*)l;
-        const size_t was = g_light.size();
+        const int was = Quick::lights();
         if (!g_writing && !g_quick.held.id) g_light = *v;
         delete v;
-        if (g_quick.wnd && was != g_light.size() && g_quick.page == Quick::P_MAIN) g_quick.lay();  // other pieces
+        if (g_quick.wnd && was != Quick::lights() && g_quick.page == Quick::P_MAIN) g_quick.lay();  // other pieces
         else g_quick.redraw();
         return 0;
     }
@@ -1345,8 +2128,8 @@ static LRESULT CALLBACK msgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         bool same = v->size() == g_progs.size();
         for (size_t i = 0; same && i < v->size(); i++) same = (*v)[i].id == g_progs[i].id && (*v)[i].name == g_progs[i].name && (*v)[i].used == g_progs[i].used;
         if (!same) {
-            for (auto& n : *v) { n.key = g_progKey++; for (auto& o : g_progs) if (o.id == n.id) { n.icon = o.icon; n.mini = o.mini; n.key = o.key; n.asked = o.asked; o.icon = o.mini = Surf(); break; } }
-            for (auto& o : g_progs) { o.icon.release(); o.mini.release(); }
+            for (auto& n : *v) { n.key = g_progKey++; for (auto& o : g_progs) if (o.id == n.id) { n.icon = o.icon; n.mini = o.mini; n.small28 = o.small28; n.key = o.key; n.asked = o.asked; o.icon = o.mini = o.small28 = Surf(); break; } }
+            for (auto& o : g_progs) { o.icon.release(); o.mini.release(); o.small28.release(); }
             g_progs = *v;
             firstHome();
             g_start.drag_ = false;
@@ -1357,7 +2140,7 @@ static LRESULT CALLBACK msgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_APP_ICON: {
         DeskIcon* r = (DeskIcon*)l;
-        for (auto& p : g_progs) if (p.key == r->id && p.asked == r->size) { p.icon.release(); p.mini.release(); p.icon = r->img; r->img = Surf(); SetTimer(h, 1, 15, 0); break; }  // several at once
+        for (auto& p : g_progs) if (p.key == r->id && p.asked == r->size) { p.icon.release(); p.mini.release(); p.small28.release(); p.icon = r->img; r->img = Surf(); glassEdge(p.icon); SetTimer(h, 1, 15, 0); break; }  // several at once
         r->img.release();
         delete r;
         return 0;
@@ -1390,6 +2173,8 @@ void panelToggle(int which, POINT at) {
     if (which == PN_TRAY) { g_trayPane.at = at; g_trayPane.open(); }
 }
 
+ULONGLONG panelStartShut() { return g_start.closedAt; }
+HWND panelWindow() { return g_start.wnd ? g_start.wnd : g_quick.wnd ? g_quick.wnd : g_cal.wnd ? g_cal.wnd : g_trayPane.wnd; }
 void panelMedia(const Media& m, bool cover) {
     if (cover) {
         g_art.release();
@@ -1404,15 +2189,6 @@ void panelScreen(HMONITOR m) {
     if (m == g_on) return;
     g_on = m;
     if (g_msg) thread(lightThread);
-}
-int panelLight(int step) {
-    const int i = Quick::own();
-    if (i < 0 || g_light[i].mon != g_on) return -1;
-    const Light& l = g_light[i];
-    const float range = (float)(l.hi - l.lo), v = max(0.f, min(1.f, (l.now - l.lo) / range + step / 100.f));
-    Quick::light(i, v);
-    g_quick.redraw();
-    return (int)roundf(v * 100);
 }
 bool panelRun(const wstr& name) {
     const wstr n = lower(name);

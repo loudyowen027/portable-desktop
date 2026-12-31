@@ -224,6 +224,27 @@ static SRWLOCK g_lock = SRWLOCK_INIT;
 static std::vector<IconJob> g_jobs;
 static bool g_working;
 
+// Windows puts an icon that has no large version into a thin gray frame, as soon as it is asked for more than 48.
+static bool framed(const Surf& p) {
+    if (p.w <= 48) return false;
+    const uint32_t a = p.p[p.w / 2] >> 24;
+    auto at = [&](int x, int y) { return p.p[(size_t)y * p.w + x] >> 24; };
+    if (a < 24 || a > 110) return false;
+    for (int i = p.w / 4; i < p.w * 3 / 4; i++) if (at(i, 0) != a || at(0, i) != a || at(i, p.h - 1) != a || at(p.w - 1, i) != a) return false;
+    return true;
+}
+static void enlarge(const Surf& p, Surf& out, int n) {
+    out.alloc(0, 0, n, n);
+    if (!out.p) return;
+    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+        const float u = max(0.f, min(p.w - 1.001f, (x + .5f) * p.w / n - .5f)), v = max(0.f, min(p.h - 1.001f, (y + .5f) * p.h / n - .5f));
+        const uint32_t* q = p.p + (size_t)(int)v * p.w + (int)u;
+        const float a = u - (int)u, b = v - (int)v;
+        uint32_t o = 0;
+        for (int i = 0; i < 32; i += 8) o |= (uint32_t)((((q[0] >> i) & 255) * (1 - a) + ((q[1] >> i) & 255) * a) * (1 - b) + (((q[p.w] >> i) & 255) * (1 - a) + ((q[p.w + 1] >> i) & 255) * a) * b + .5f) << i;
+        out.p[(size_t)y * n + x] = o;
+    }
+}
 static bool loadIcon(const IconJob& j, Surf& out) {
     static const GUID IID_Factory = { 0xbcc18b79, 0xba16, 0x442f, { 0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b } };  // IShellItemImageFactory
     auto parse = SYS("shell32.dll", SHCreateItemFromParsingName);
@@ -255,7 +276,13 @@ static bool loadIcon(const IconJob& j, Surf& out) {
     if (!out.p) return false;
     const int ox = (j.size - w) / 2, oy = (j.size - h) / 2;
     for (int y = max(0, oy); y < min(j.size, oy + h); y++) for (int x = max(0, ox); x < min(j.size, ox + w); x++) out.p[(size_t)y * out.w + x] = px[(size_t)(y - oy) * w + x - ox];
-    return true;
+    if (framed(out)) {
+        IconJob k = j;
+        Surf p;
+        k.size = 48;
+        if (loadIcon(k, p)) { out.release(); enlarge(p, out, j.size); p.release(); }
+    }
+    return out.p != 0;
 }
 
 static DWORD WINAPI iconThread(void*) {

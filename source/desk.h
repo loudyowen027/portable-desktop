@@ -7,6 +7,7 @@ struct DeskItem {
     wstr path, name;
     int col = -1, row = -1;        // cell chosen by the user; -1 = first free one
     int sc = -1, sr = -1;          // cell where it is shown now; -1 = no room in this window
+    bool on = false, was = false;  // selected; and before a box was drawn
     int asked = 0;                 // icon size that was requested, device pixels
     Surf icon, img;                // icon from Windows; finished picture with the name under it
 };

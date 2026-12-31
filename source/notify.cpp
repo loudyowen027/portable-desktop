@@ -32,7 +32,8 @@ static void setStatus(bool db, bool ok, const wstr& t) {
 bool notifyStatus(wstr& text) {
     if (!g_thread) { text = L"Disabled in settings"; return false; }
     EnterCriticalSection(&g_cs);
-    text = L"Live Hook: " + g_hookText + L" \x2022 Windows DB: " + g_dbText;
+    if (g_dbOk && g_hookOk) text = L"Working. New Windows notifications show up here.";
+    else text = L"Live Hook: " + g_hookText + L" \x2022 Windows DB: " + g_dbText;
     bool ok = g_dbOk || g_hookOk;
     LeaveCriticalSection(&g_cs);
     return ok;
