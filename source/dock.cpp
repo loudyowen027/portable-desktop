@@ -3,6 +3,7 @@
 #include "dock.h"
 #include "desk.h"
 #include "glass.h"
+#include "live.h"
 #include "panel.h"
 #include "tray.h"
 #include "island.h"
@@ -58,12 +59,14 @@ static Surf g_seen, g_sheet;       // the lower part of the app as it was last s
 static bool g_wide = true;         // pinned: a sheet of glass from side to side; false = it keeps floating
 static bool g_autoHide = true;     // slides away as soon as an app needs its place
 static bool g_want = true, g_held; // it should be visible; the mouse keeps it there
+static Live* g_live; static RECT g_liveAt; static bool g_through; static ULONGLONG g_liveNo;  // moving glass under the dock, always but for the full bar; g_liveNo = when this PC could not do it
 static bool g_snap, g_redraw;      // the background is a picture of the apps behind it; something besides its position changed
 static float g_shown = 1;          // how far it has slid in 0..1
 static int g_menus;                // menus of the dock that are open
 static ULONGLONG g_away;           // when the mouse left
 static float g_amp, g_mouse = -1;  // how far the icons have grown 0..1; mouse in the dock
 static int g_hot = -1, g_down = -1, g_drag = -1;
+static Glide g_glow;        // the drop of glass under the mouse, on the right part of the dock
 static float g_downX, g_downY;
 static int g_trayDrag;             // the id of the tray icon that is being dragged
 static bool g_trayOut, g_lure;     // let go now it leaves the dock; one from the panel is above the dock
@@ -74,10 +77,9 @@ static int g_unread, g_rev;           // g_rev counts new pictures of icons
 static int g_still; static UINT g_pace; static ULONGLONG g_saw;  // how the sheet of glass follows the app, see barFollow()
 
 // Things in the dock besides apps, as positions: 0 = start, then the apps, then these, then the tray icons (which stand beside U_TRAY).
-// U_SET is as large as an app and stands next to Start.
-enum { U_SET, U_TRAY, U_QUICK, U_CLOCK, U_COUNT };
-static const wchar_t* const UNAME[] = { L"Settings", L"More Tray Icons", L"Control Center", L"Calendar and Notifications" };
-static float g_ux[U_COUNT + 1], g_x0, g_x1, g_rest0, g_rest1, g_startX, g_startW, g_startK = 1, g_startMid, g_setW, g_setK = 1, g_setMid, g_splitX, g_clockW, g_trayX;
+enum { U_TRAY, U_QUICK, U_CLOCK, U_COUNT };
+static const wchar_t* const UNAME[] = { L"More Tray Icons", L"Control Center", L"Calendar and Notifications" };
+static float g_ux[U_COUNT + 1], g_x0, g_x1, g_rest0, g_rest1, g_startX, g_startW, g_startK = 1, g_startMid, g_splitX, g_clockW, g_trayX;
 static bool g_setup;                  // the settings are open
 static bool g_winKey = true;
 
@@ -430,6 +432,10 @@ static void scan() {
 }
 
 // ================================================================ sliding in and out
+static void liveDock();
+static void liveUnder() {  // right below the dock
+    if (g_live && GetWindow(g_dock, GW_HWNDNEXT) != liveWnd(g_live)) SetWindowPos(liveWnd(g_live), g_dock, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
 static void toTop(UINT flags) {  // above the apps, but behind small companions that are always on top, such as a desktop pet standing there
     HWND after = HWND_TOPMOST;
     DWORD me = GetCurrentProcessId(), pid = 0;
@@ -441,6 +447,7 @@ static void toTop(UINT flags) {  // above the apps, but behind small companions 
         if (pid != me && r.right > g_mr.left && r.left < g_mr.right && r.bottom > g_mr.bottom - dockRoom() * S && r.top < g_mr.bottom) after = w;
     }
     SetWindowPos(g_dock, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | flags);
+    liveUnder();
 }
 static bool ahead(HWND h) {  // in front of the desktop: what is behind it covers nothing
     int n = 0;
@@ -464,6 +471,7 @@ static void gone() {  // it is out of sight
     g_shown = 0; g_amp = 0; g_hot = -1; g_mouse = -1; g_snap = false; g_barTo = g_over = false; g_bar = 0;
     KillTimer(g_dock, TD_BAR);
     g_back.release(); g_seen.release(); g_sheet.release();
+    liveClose(g_live); g_through = false; g_liveNo = 0;
     ShowWindow(g_dock, SW_HIDE);
 }
 static bool fills(HWND f, HMONITOR m, const RECT& a);
@@ -502,13 +510,36 @@ static bool glance() {  // looks at that strip again; false = nothing has change
     g_back.release();
     return true;
 }
+static bool seeThrough() {  // true = it changed
+    if (!g_want || g_hidden) return false;
+    const bool to = g_autoHide || !g_wide;
+    if (to == g_through) return false;
+    g_through = to; g_liveNo = 0;
+    return true;
+}
+static void liveCare() {  // several times a second while the dock is in view
+    static ULONGLONG asked;
+    const ULONGLONG now = GetTickCount64();
+    if (!g_live) {                     // it may have been the battery saver or a remote session: that passes
+        if (g_through && g_shown > 0 && now - g_liveNo > 4000) { g_liveNo = 0; liveDock(); if (g_live) { toTop(0); draw(); } }
+        return;
+    }
+    if (g_mouse >= 0 || g_last || g_hot >= 0) { livePace(g_live, 16); return; }
+    MONITORINFO mi = { sizeof mi };
+    HWND f = GetForegroundWindow();
+    const HMONITOR m = f ? screenOf(f) : g_mon;
+    LASTINPUTINFO in = { sizeof in };
+    const bool game = m != g_mon && f != g_main && GetMonitorInfoW(m, &mi) && fills(f, m, mi.rcMonitor);
+    livePace(g_live, game ? 66 : GetLastInputInfo(&in) && GetTickCount() - in.dwTime < 3000 ? 16 : 33);  // for its bent edge; the middle needs nobody
+}
 static void overLook() {
     if (!g_want || g_hidden) return;   // it keeps its look while it slides away
-    const bool to = !g_raised && (g_autoHide ? g_over : !g_wide) && covered();
+    const bool to = !g_live && !g_raised && (g_autoHide ? g_over : !g_wide) && covered();
     if (to == g_over) return;
     g_over = to;
     g_seen.release(); g_back.release();
     if (to) { glance(); g_still = 0; g_pace = 40; SetTimer(g_dock, TD_BAR, 40, 0); } else KillTimer(g_dock, TD_BAR);
+    seeThrough();
     draw();
 }
 static void barLook() {
@@ -544,6 +575,7 @@ static void decide() {
     const bool want = used || (!g_hidden && (!g_autoHide || g_raised || !covered()));
     if (want && !g_want) {
         g_want = true;
+        seeThrough();
         if (g_shown <= 0) {
             g_snap = g_autoHide && (g_mon != g_home || (!g_raised && covered()));
             g_back.release();
@@ -553,6 +585,9 @@ static void decide() {
         animate();
     } else if (!want && g_want) { g_want = false; animate(); }
     else if (want && g_snap && g_mon == g_home && (g_raised || !covered())) { g_snap = false; g_back.release(); draw(); }
+    if (seeThrough()) draw();
+    liveUnder();
+    liveCare();
     barLook();
 }
 static void hold(bool on) {
@@ -743,9 +778,11 @@ struct Side {  // the pinned dock on another screen. All of it is drawn by the s
     bool barTo = false, over = false, want = false, held = false, snap = false, redraw = false, hidden = false;
     float bar = 0, shown = 0, amp = 0, mouse = -1, rest0 = 0, rest1 = 0;
     int hot = -1, down = -1, drag = -1, still = 0;
+    Glide glow;
     UINT pace = 0;
     ULONGLONG last = 0, saw = 0, looked = 0;
     HWND full = 0;
+    Live* live = 0; RECT liveAt = {}; bool through = false; ULONGLONG liveNo = 0;
     uint64_t sig = 0;                  // what it shows
 };
 static std::vector<Side*> g_sides;
@@ -755,7 +792,7 @@ static void trade(Side& o) {
     swap(g_bmp, o.bmp); swap(g_dc, o.dc); swap(g_s, o.s); swap(g_back, o.back); swap(g_seen, o.seen); swap(g_sheet, o.sheet);
     swap(g_barTo, o.barTo); swap(g_over, o.over); swap(g_want, o.want); swap(g_held, o.held); swap(g_snap, o.snap); swap(g_redraw, o.redraw); swap(g_hidden, o.hidden);
     swap(g_bar, o.bar); swap(g_shown, o.shown); swap(g_amp, o.amp); swap(g_mouse, o.mouse); swap(g_rest0, o.rest0); swap(g_rest1, o.rest1);
-    swap(g_hot, o.hot); swap(g_down, o.down); swap(g_drag, o.drag); swap(g_still, o.still);
+    swap(g_hot, o.hot); swap(g_down, o.down); swap(g_drag, o.drag); swap(g_still, o.still); swap(g_glow, o.glow); swap(g_live, o.live); swap(g_liveAt, o.liveAt); swap(g_through, o.through); swap(g_liveNo, o.liveNo);
     swap(g_pace, o.pace); swap(g_last, o.last); swap(g_saw, o.saw); swap(g_full, o.full);
 }
 static void layout();
@@ -770,6 +807,7 @@ static uint64_t looks() {  // changes with everything that all docks show
 }
 static void dropSide(Side* o) {
     HWND w = o->wnd;
+    liveClose(o->live);
     if (o->bmp) DeleteObject(o->bmp);
     if (o->dc) DeleteDC(o->dc);
     o->back.release(); o->seen.release(); o->sheet.release();
@@ -815,12 +853,16 @@ static void sides(bool now) {  // the pinned dock stands on every screen of ours
             g_hidden = hide;
             if (!hide && !g_want) {
                 g_want = true;
+                seeThrough();
                 if (g_shown <= 0) { g_back.release(); draw(); toTop(SWP_SHOWWINDOW); }
                 animate();
             } else if (hide && g_want) { g_want = false; animate(); }
             else if (now && g_want) toTop(0);
             if (g_want && other) draw();
             if (g_want && hop) animate();
+            if (seeThrough()) draw();
+            liveUnder();
+            liveCare();
             barLook();
         });
     }
@@ -997,7 +1039,7 @@ static float utilW(int u) {
 static float utilsW() { return utilW(U_TRAY) + utilW(U_QUICK) + g_clockW + TRAY * g_tray.size(); }
 static float unit() {  // icon size; smaller when there are too many apps for the screen
     float most = (g_mr.right - g_mr.left) / S - 40 - PADX * 2 - (utilsW() + 2 * 17);
-    return min((float)g_size, most / (g_apps.size() + 2) - GAP);
+    return min((float)g_size, most / (g_apps.size() + 1) - GAP);
 }
 static TextOpt clockFont(bool top) { TextOpt o; o.size = top ? 13.f : 11.f; o.weight = top ? 600 : 500; o.align = AL_CENTER; return o; }
 
@@ -1007,7 +1049,7 @@ static void layout() {
     size_t pins = 0;
     while (pins < g_apps.size() && g_apps[pins].pinned) pins++;
     const float split = pins && pins < g_apps.size() ? 17.f : 0;  // a line between what is pinned and what is only open
-    const float all = PADX * 2 + cell * (g_apps.size() + 2) + split + 17 + utils;
+    const float all = PADX * 2 + cell * (g_apps.size() + 1) + split + 17 + utils;
     const float left = ((g_mr.right - g_mr.left) / S - all) / 2;
     g_rest0 = left; g_rest1 = left + all;
     float x = left + PADX, grow = 0;
@@ -1016,17 +1058,15 @@ static void layout() {
         return g_magnify && g_amp > 0 && d < 1 ? 1 + (MAG - 1) * g_amp * (cosf(3.14159f * d) + 1) / 2 : 1;
     };
     g_startMid = x + cell / 2; g_startK = grown(g_startMid); g_startW = b * g_startK + GAP; grow += g_startW - cell; x += cell;
-    g_setMid = x + cell / 2; g_setK = grown(g_setMid); g_setW = b * g_setK + GAP; grow += g_setW - cell; x += cell;
     for (auto& a : g_apps) { if (split && &a == &g_apps[pins]) x += split; a.mid = x + cell / 2; a.k = g_drag >= 0 ? 1 : grown(a.mid); a.w = b * a.k + GAP; grow += a.w - cell; x += cell; }
-    const float part = g_mouse < 0 ? .5f : max(0.f, min(1.f, (g_mouse - left) / (cell * (g_apps.size() + 2) + split + PADX * 2)));
+    const float part = g_mouse < 0 ? .5f : max(0.f, min(1.f, (g_mouse - left) / (cell * (g_apps.size() + 1) + split + PADX * 2)));
     x = g_x0 = left - grow * part;
     x += PADX;
     g_startX = x; x += g_startW;
-    g_ux[U_SET] = x; x += g_setW;
     g_splitX = 0;
     for (auto& a : g_apps) { if (split && &a == &g_apps[pins]) { g_splitX = x + 8; x += split; } a.x = x; x += a.w; }
     x += 17;
-    for (int u = U_SET + 1; u < U_COUNT; u++) { g_ux[u] = x; x += utilW(u); if (u == U_TRAY) { g_trayX = x; x += TRAY * g_tray.size(); } }
+    for (int u = 0; u < U_COUNT; u++) { g_ux[u] = x; x += utilW(u); if (u == U_TRAY) { g_trayX = x; x += TRAY * g_tray.size(); } }
     g_ux[U_COUNT] = x;
     g_x1 = x + PADX;
 }
@@ -1036,12 +1076,23 @@ static void quickButton(Surf& s, float x, float mid, bool lit, Col ink) {  // on
     glassIcon(s, IC_SLIDERS, x + 9.5f, mid - 9.5f, 19, { ink.rgb, 1 });
 }
 
+static int slid() { const float e = g_shown * g_shown * (3 - 2 * g_shown); return (int)((1 - e) * dockRoom() * S); }
+static LiveTile liveTile() { return { g_x0 * S, (float)(g_liveAt.bottom - g_liveAt.top) - (air() + barH()) * S + slid(), (g_x1 - g_x0) * S, barH() * S, 22 * S }; }
+static void liveDock() {  // the moving glass comes and goes
+    const RECT at = { g_mr.left, g_mr.bottom - (LONG)ceilf(dockRoom() * S), g_mr.right, g_mr.bottom };
+    if (g_live && (!g_through || !EqualRect(&at, &g_liveAt))) { liveClose(g_live); if (!g_through) g_back.release(); }
+    if (g_live || !g_through || g_liveNo) return;
+    g_liveAt = at;
+    const LiveTile t = liveTile();
+    g_live = liveOpen(at.left, at.top, at.right - at.left, at.bottom - at.top, &t, 1, g_dock);
+    g_liveNo = g_live ? 0 : GetTickCount64();
+}
 static void present() {
-    const float e = g_shown * g_shown * (3 - 2 * g_shown);
-    const int off = (int)((1 - e) * dockRoom() * S);  // what has slid out is cut off: there may be another screen below
+    const int off = slid();  // what has slid out is cut off: there may be another screen below
     POINT at = { g_mr.left, g_mr.bottom - g_s.h + off }, from = { 0, 0 };
     SIZE z = { g_s.w, g_s.h - off };
     BLENDFUNCTION f = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    if (g_live) { const LiveTile t = liveTile(); liveShape(g_live, &t); }
     UpdateLayeredWindow(g_dock, 0, &at, &z, g_dc, &from, 0, &f, ULW_ALPHA);
 }
 static void draw() {
@@ -1063,24 +1114,42 @@ static void draw() {
     }
     GdiFlush();
     memset(g_s.p, 0, (size_t)w * h * 4);
-    makeBack();
-    g_s.shade = .34f * (1 - .5f * g_bar);
+    liveDock();
+    if (!g_live) makeBack();
+    g_s.shade = g_live ? glassInk() : .34f * (1 - .5f * g_bar);
     Surf& s = g_s;
     const float H = h / S, top = H - air() - barH(), base = H - air() - padB(), b = unit(), mid = top + barH() / 2;  // base = the icons stand on it
     const Col ink = { 0xFFFFFF, .95f }, soft = { ink.rgb, .20f };
     if (g_bar < 1) {
         softShadow(s, g_x0, top + 2, g_x1 - g_x0, barH(), 22, 6, .22f);
-        glassSheet(s, g_back, g_x0, top, g_x1 - g_x0, barH(), 22, false, 0);
+        if (g_live) glassSmoke(s, g_x0, top, g_x1 - g_x0, barH(), 22, glassDark(), 1.3f);
+        else glassSheet(s, g_back, g_x0, top, g_x1 - g_x0, barH(), 22, false, 0);
     }
     if (g_bar > 0) blit(s, g_sheet, 0, h - g_sheet.h, g_bar);
 
     auto plate = [&](float x, float w_) { glassDrop(s, x, top + 6, w_, barH() - 12, 11, .5f); };
     const int hu = g_hot - 1 - (int)g_apps.size();
     auto button = [&](float x, float z, bool lit) { const float d = z / 42; glassDrop(s, x + z * .04f, base - z * .96f, z * .92f, z * .92f, 10.5f * d, lit ? 1.f : 0.f); };
-    {
-        const float z = b * g_setK, x = g_ux[U_SET] + GAP / 2;
-        button(x, z, hu == U_SET);
-        glassIcon(s, IC_GEAR, x + z * .21f, base - z * .79f, z * .58f, ink);
+    {   // it flows from one thing to the next
+        const int t = hu - U_COUNT;
+        if (hu == U_QUICK) g_glow.aim(g_ux[hu] + 4, mid - 15, 30, 30, 10, hu);
+        else if (hu >= 0 && hu < U_COUNT) g_glow.aim(g_ux[hu], top + 6, utilW(hu), barH() - 12, 11, hu);
+        else if (hu >= 0 && t < (int)g_tray.size() && g_tray[t].id != g_trayDrag) g_glow.aim(g_trayX + t * TRAY, top + 6, TRAY, barH() - 12, 11, hu);
+        else if (g_hot >= 0 && hu < 0 && g_drag < 0) {  // around the icon, and it grows along with it
+            const float k = g_hot ? g_apps[g_hot - 1].k : g_startK, x = (g_hot ? g_apps[g_hot - 1].x : g_startX) + GAP / 2, z = b * k;
+            g_glow.aim(x - 4, base - z - 4, z + 8, z + 8, 13 * z / 42, hu, true);
+        }
+        else g_glow.off();
+        g_glow.down = hu >= 0 && g_down == g_hot;
+        float x, y, w_, h_;
+        const bool seen = g_glow.box(x, y, w_, h_);
+        if (seen && y < top) {  // what stands out above the dock: a shade, or it would be lost on a white window
+            const int keep = s.cy1;
+            s.cy1 = min(keep, (int)roundf(top * S));
+            softShadow(s, x, y + 1, w_, h_, g_glow.r, 5, .30f * g_glow.a);
+            s.cy1 = keep;
+        }
+        if (seen) glassLens(s, x, y, w_, h_, g_glow.r, hu < 0 ? 1.f : .7f, hu < 0 ? 0.f : 1.f, g_glow.a);  // a grown icon stands over the upper edge of the dock, which must stay straight
     }
     {   // start: a small grid
         const float z = b * g_startK, x = g_startX + GAP / 2, y = base - z, d = z / 42;
@@ -1105,13 +1174,13 @@ static void draw() {
         const float dw = front ? 14 : 4.5f;
         roundRect(s, x + z / 2 - dw / 2, base + 4, dw, 4, 2, a.flash ? Col{ 0xFB923C, 1 } : front ? Col{ 0x38BDF8, 1 } : Col{ ink.rgb, .75f });
     }
-    fillRect(s, g_ux[U_SET + 1] - 9, mid - 14, 1, 28, soft);
+    fillRect(s, g_ux[0] - 9, mid - 14, 1, 28, soft);
     if (g_splitX) fillRect(s, g_splitX, mid - 14, 1.5f, 28, { ink.rgb, .42f });
-    for (int u = U_SET + 1; u < U_COUNT; u++) {
+    for (int u = 0; u < U_COUNT; u++) {
         const float x = g_ux[u], ww = utilW(u);
-        if (u == U_QUICK) { quickButton(s, x, mid, u == hu || panelOpen() == PN_QUICK, ink); continue; }
+        if (u == U_QUICK) { quickButton(s, x, mid, panelOpen() == PN_QUICK, ink); continue; }
         if (u == U_TRAY && g_lure) roundRect(s, x, top + 6, ww + TRAY * g_tray.size(), barH() - 12, 11, { 0x0A84FF, .45f });
-        if (u == hu || (u == U_TRAY && g_trayDrag && g_trayOut)) plate(x, ww);
+        if (u == U_TRAY && g_trayDrag && g_trayOut) plate(x, ww);
         if (u == U_TRAY) { const float a = x + ww / 2, q[] = { a - 5, mid + 2.5f, a, mid - 2.5f, a + 5, mid + 2.5f }; line(s, q, 3, false, 1.6f, ink); continue; }
         text(s, g_time, x, mid - 17, ww, ink, clockFont(true));
         text(s, g_date, x, mid + 1, ww, { ink.rgb, .78f }, clockFont(false));
@@ -1122,19 +1191,19 @@ static void draw() {
         const float x = g_trayX + i * TRAY;
         const Surf& pic = g_tray[i].img;
         if (g_tray[i].id == g_trayDrag) continue;  // it is at the mouse
-        if (i == ht) plate(x, TRAY);
         glassPic(s, pic, (int)roundf((x + TRAY / 2) * S - pic.w / 2.f), (int)roundf(mid * S - pic.h / 2.f));
     }
     if (g_hot >= 0 && ht < (int)g_tray.size() && !dragging() && !g_menus && !panelOpen() && !peekOpen()) {  // name above it
         const int i = g_hot - 1;
         const bool app = i >= 0 && i < (int)g_apps.size();
         const wstr name = g_hot == 0 ? L"Start" : app ? g_apps[i].name : ht >= 0 ? g_tray[ht].tip : UNAME[hu];
-        const float cx = g_hot == 0 ? g_startX + g_startW / 2 : app ? g_apps[i].x + g_apps[i].w / 2 : ht >= 0 ? g_trayX + (ht + .5f) * TRAY : g_ux[hu] + (hu == U_SET ? g_setW : utilW(hu)) / 2;
-        const float up = hu == U_SET ? base - b * g_setK : g_hot == 0 ? base - b * g_startK : app ? base - b * g_apps[i].k : top;
+        const float cx = g_hot == 0 ? g_startX + g_startW / 2 : app ? g_apps[i].x + g_apps[i].w / 2 : ht >= 0 ? g_trayX + (ht + .5f) * TRAY : g_ux[hu] + utilW(hu) / 2;
+        const float up = g_hot == 0 ? base - b * g_startK : app ? base - b * g_apps[i].k : top;
         TextOpt o; o.size = 12; o.weight = 600; o.align = AL_CENTER;
         const float tw = min(320.f, textSize(name, 300, o).cx / S + 24), tx = max(4.f, min((float)w / S - tw - 4, cx - tw / 2)), ty = max(2.f, min(top, up) - 34);
         softShadow(s, tx, ty + 1, tw, 26, 13, 5, .25f);
-        glassSheet(s, g_back, tx, ty, tw, 26, 13, false, 1);
+        if (g_live) glassSmoke(s, tx, ty, tw, 26, 13, .74f, 1.3f);
+        else glassSheet(s, g_back, tx, ty, tw, 26, 13, false, 1);
         text(s, name, tx + 8, ty + 4.5f, tw - 16, { ink.rgb, 1 }, o);
     }
     present();
@@ -1145,7 +1214,8 @@ static void anim() {
     const float dt = min(60.f, (float)(now - g_last)), to = g_mouse >= 0 && g_magnify && g_drag < 0 ? 1.f : 0.f, go = g_want ? 1.f : 0.f;
     g_last = now;
     const float bar = g_barTo ? 1.f : 0.f;
-    bool busy = g_amp != to || g_redraw || g_bar != bar;
+    bool busy = g_amp != to || g_redraw || g_bar != bar || g_glow.moving();
+    g_glow.step(dt);
     g_bar = bar > g_bar ? min(bar, g_bar + dt / 120) : max(bar, g_bar - dt / 120);
     const bool slide = g_shown != go;
     g_redraw = false;
@@ -1154,7 +1224,7 @@ static void anim() {
     if (!g_want && g_shown <= 0) gone();
     for (auto& a : g_apps) if (a.hop) { if (now - a.hop > 480 * (a.win.empty() ? 14 : 2)) { a.hop = 0; g_redraw = true; } busy = true; }
     if (busy) draw(); else if (slide && (g_want || g_shown > 0)) present();
-    if (!g_redraw && g_bar == bar && g_amp == to && g_shown == go && std::none_of(g_apps.begin(), g_apps.end(), [](const App& a) { return a.hop != 0; })) { KillTimer(g_dock, TD_ANIM); g_last = 0; }
+    if (!g_redraw && g_bar == bar && g_amp == to && g_shown == go && (!g_glow.moving() || (!g_want && g_shown <= 0)) && std::none_of(g_apps.begin(), g_apps.end(), [](const App& a) { return a.hop != 0; })) { KillTimer(g_dock, TD_ANIM); g_last = 0; }
 }
 
 // ================================================================ mouse
@@ -1162,10 +1232,9 @@ static int hit(float x, float y) {
     const float H = g_s.h / S, top = H - air() - barH();
     if (x < g_x0 || x >= g_x1 || y < top - unit() * (MAG - 1)) return -1;
     if (x >= g_startX && x < g_startX + g_startW) return y >= H - air() - padB() - unit() * g_startK - 4 ? 0 : -1;
-    if (x >= g_ux[U_SET] && x < g_ux[U_SET] + g_setW) return y >= H - air() - padB() - unit() * g_setK - 4 ? (int)g_apps.size() + 1 + U_SET : -1;
     for (int i = 0; i < (int)g_apps.size(); i++) if (x >= g_apps[i].x && x < g_apps[i].x + g_apps[i].w) return y >= H - air() - padB() - unit() * g_apps[i].k - 4 ? i + 1 : -1;
     if (y < top) return -1;
-    for (int u = U_SET + 1; u < U_COUNT; u++) if (x >= g_ux[u] && x < g_ux[u] + utilW(u)) return (int)g_apps.size() + 1 + u;
+    for (int u = 0; u < U_COUNT; u++) if (x >= g_ux[u] && x < g_ux[u] + utilW(u)) return (int)g_apps.size() + 1 + u;
     if (x >= g_trayX && x < g_trayX + TRAY * g_tray.size()) return (int)g_apps.size() + 1 + U_COUNT + (int)((x - g_trayX) / TRAY);
     return -1;
 }
@@ -1255,7 +1324,8 @@ struct Peek : Pane {
             const float x = 4 + (i % per) * cw, y = 4 + (i / per) * ch;
             const bool on = zone(x, y, cw, ch, K_WIN, i), end = zone(x + cw - 30, y + 3, 25, 25, K_END, i);
             const bool front = win[i] == g_front;
-            if (on || end || front) roundRect(s, x + 2, y + 2, cw - 4, ch - 4, 14, plate(on || end ? 2 : 1.1f), front ? ink(.3f) : Col{ 0, 0 });
+            if (front) roundRect(s, x + 2, y + 2, cw - 4, ch - 4, 14, plate(1.1f), ink(.3f));
+            if (on || end) { glow.aim(x + 2, y + 2, cw - 4, ch - 4, 14, i); aimed = true; }
             const Surf* p = a ? a->small.p ? &a->small : &a->big : 0;
             if (p && p->p) stretch(s, *p, (x + 10) * S - s.x, (y + 8) * S - s.y, 16 * S);
             TextOpt o; o.size = 12; o.weight = 600;
@@ -1461,7 +1531,6 @@ static void click(int i) {
     }
     if (trayTap(i, TR_LEFT)) return;
     switch (i - 1 - (int)g_apps.size()) {
-    case U_SET: panelClose(); settings(); break;
     case U_TRAY: panel(PN_TRAY, g_ux[U_TRAY] + UTIL / 2); break;
     case U_QUICK: panel(PN_QUICK, g_ux[U_QUICK] + utilW(U_QUICK) / 2); break;
     case U_CLOCK: panel(PN_CLOCK, g_ux[U_CLOCK] + g_clockW / 2); break;
@@ -1549,7 +1618,7 @@ static LRESULT CALLBACK dockProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         const int was = g_hot;
         const float mw = g_mouse;
         g_hot = hit(x, y);
-        g_mouse = g_hot >= 0 && g_hot <= (int)g_apps.size() + 1 + U_SET ? x : -1;
+        g_mouse = g_hot >= 0 && g_hot <= (int)g_apps.size() ? x : -1;
         if (g_mouse < 0 && g_amp > 0) g_mouse = -1;
         if (was != g_hot || mw != g_mouse) animate();
         return 0;
@@ -1660,6 +1729,7 @@ void dockLeave() {
     for (auto& t : g_tray) t.img.release();
     g_tray.clear();
     HWND w = g_dock;
+    liveClose(g_live); g_through = false; g_liveNo = 0;
     g_dock = 0; g_taken = g_raised = false; g_hid.clear();
     DestroyWindow(w);
     dockEmergency();
@@ -1685,6 +1755,12 @@ void dockLook(int size, bool magnify, bool hide, bool bar, uint32_t screens) {
     draw();
     decide();
     sides(true);
+}
+void dockGlass() {
+    if (!g_dock) return;
+    liveFresh(g_live);
+    draw();
+    for (Side* o : g_sides) with(*o, [] { liveFresh(g_live); draw(); });
 }
 void dockTry(int size) {
     if (!g_dock || size == g_size) return;
@@ -1751,24 +1827,4 @@ bool dockPinApp(const wstr& file, const wstr& name, const wstr& aumid) {
     while (at < g_apps.size() && g_apps[at].pinned) at++;
     g_apps.insert(g_apps.begin() + at, a);
     return pinned();
-}
-
-// ================================================================ start with Windows
-static const wchar_t RUN[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", OKAY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
-bool startupOn() {
-    auto get = SYS("advapi32.dll", RegGetValueW);
-    if (!get || get(HKEY_CURRENT_USER, RUN, APP_ID, RRF_RT_REG_SZ, 0, 0, 0) != ERROR_SUCCESS) return false;
-    BYTE b[64] = {};
-    DWORD n = sizeof b;
-    return get(HKEY_CURRENT_USER, OKAY, APP_ID, RRF_RT_REG_BINARY, 0, b, &n) != ERROR_SUCCESS || !(b[0] & 1);  // odd = switched off in Task Manager
-}
-void startupSet(bool on) {
-    auto set = SYS("advapi32.dll", RegSetKeyValueW); auto del = SYS("advapi32.dll", RegDeleteKeyValueW);
-    if (!set || !del) return;
-    del(HKEY_CURRENT_USER, OKAY, APP_ID);
-    if (!on) { del(HKEY_CURRENT_USER, RUN, APP_ID); return; }
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(0, exe, MAX_PATH);
-    const wstr c = L"\"" + wstr(exe) + L"\" --desktop";
-    set(HKEY_CURRENT_USER, RUN, APP_ID, REG_SZ, c.c_str(), (DWORD)(c.size() + 1) * 2);
 }

@@ -766,10 +766,11 @@ struct Quick : Pane {
         text(s, L"Dock", 20, y4 + 16, 50, ink(), font(12.5f, 700));
         const float mx = 74, mw = x2 - 7 + BIG - mx;
         roundRect(s, mx, y4 + 7, mw, 34, 17, ink(.13f));
+        slide(s, mx + 3 + mode * (mw - 6) / 3, y4 + 10, (mw - 6) / 3, 28, 14, { 0x0A84FF, .95f });
         for (int i = 0; i < 3; i++) {
             const float W = (mw - 6) / 3, bx = mx + 3 + i * W;
             const bool on2 = mode == i, h2 = zone(bx, y4 + 4, W, 40, Q_DOCK, i);
-            if (on2 || h2) roundRect(s, bx, y4 + 10, W, 28, 14, on2 ? Col{ 0x0A84FF, .95f } : plate(1.2f));
+            if (h2 && !on2) lens(s, bx, y4 + 10, W, 28, 14);
             text(s, dockModeName(i), bx, y4 + 17, W, on2 ? Col{ 0xFFFFFF, 1 } : ink(.85f), font(11, 600, AL_CENTER));
         }
         static const struct { int icon; const wchar_t* name; } APP[] = { { IC_SLIDERS, L"App Settings" }, { IC_SHRINK, L"Exit Full Screen" }, { IC_LEAVE, L"Close Portable" } };
@@ -786,7 +787,7 @@ struct Quick : Pane {
     }
     void row(Surf& s, float y, int i, int icon, const wstr& name, const wstr& state, bool on, bool can, bool lock = false, const wchar_t* does = L"") {  // does = what a click does, shown under the mouse
         const bool h = can && zone(8, y, w - 16, 42, Q_ROW, i);
-        if (h) roundRect(s, 8, y, w - 16, 40, 12, plate());
+        if (h) lens(s, 8, y, w - 16, 40, 12);
         circle(s, 32, y + 20, 14, 0, on ? Col{ 0x0A84FF, 1 } : ink(.14f));
         glassIcon(s, icon, 24, y + 12, 16, on ? Col{ 0xFFFFFF, 1 } : ink(.9f));
         const float t = h && *does ? 86.f : lock ? 34.f : 12.f;
@@ -821,7 +822,7 @@ struct Quick : Pane {
             else text(s, t, 30, y + (dots ? 9 : 11), room + 4, ink(), o);
             if (caret && now) fillRect(s, 30 + tw + 1, y + 10, 1.5f, 20, ink(.9f));
             if (!eye) continue;
-            if (zone(w - 74, y + 1, 54, 38, Q_EYE)) roundRect(s, w - 72, y + 5, 50, 30, 10, plate(1.3f));
+            if (zone(w - 74, y + 1, 54, 38, Q_EYE)) lens(s, w - 72, y + 5, 50, 30, 10);
             text(s, shown ? L"Hide" : L"Show", w - 72, y + 12, 50, ink(.85f), font(12, 600, AL_CENTER));
         }
         y += 4;
@@ -846,7 +847,7 @@ struct Quick : Pane {
         if (t.empty()) text(s, L"At least 8 characters", 30, 129, w - 112, ink(.45f), font(13));
         else text(s, t, 30, shown ? 128.f : 126.f, w - 108, ink(), o);
         if (caret && !off) fillRect(s, 30 + tw + 1, 127, 1.5f, 20, ink(.9f));
-        if (zone(w - 74, 118, 54, 38, Q_EYE)) roundRect(s, w - 72, 122, 50, 30, 10, plate(1.3f));
+        if (zone(w - 74, 118, 54, 38, Q_EYE)) lens(s, w - 72, 122, 50, 30, 10);
         text(s, shown ? L"Hide" : L"Show", w - 72, 129, 50, ink(.85f), font(12, 600, AL_CENTER));
         const bool h = ready && !off && zone(16, 170, w - 32, 40, Q_JOIN);
         roundRect(s, 16, 170, w - 32, 40, 13, ready && !off ? Col{ 0x0A84FF, h ? .85f : 1 } : ink(.12f));
@@ -885,7 +886,7 @@ struct Quick : Pane {
         if (!sure && !g_near.lost) { text(s, L"Looking for devices nearby...", 20, y + 4, w - 40, ink(.7f), note); y += 30; }
         else if (on.empty() && here.empty() && fresh.empty()) { text(s, L"Nothing in reach. Turn the device on, or put it in pairing mode.", 20, y + 4, w - 40, ink(.7f), note); y += 46; }
         if (away.empty()) return;
-        if (zone(8, y, w - 16, 34, Q_REST)) roundRect(s, 8, y, w - 16, 34, 11, plate());
+        if (zone(8, y, w - 16, 34, Q_REST)) lens(s, 8, y, w - 16, 34, 11);
         text(s, L"Other Paired Devices (" + std::to_wstring(away.size()) + L")", 20, y + 9, w - 70, ink(.85f), font(12.5f, 600));
         glassIcon(s, rest ? IC_LEFT : IC_RIGHT, w - 36, y + 11, 13, ink(.7f));
         y += 38;
@@ -893,7 +894,7 @@ struct Quick : Pane {
     }
     void paintList(Surf& s) {
         const bool h = zone(8, 8, 200, 34, Q_BACK);
-        if (h) roundRect(s, 8, 8, 34, 34, 11, plate());
+        if (h) lens(s, 8, 8, 34, 34, 11);
         glassIcon(s, IC_LEFT, 16, 16, 18, ink());
         text(s, page == P_WIFI || page == P_KEY ? L"Wi-Fi" : page == P_BT ? L"Bluetooth" : page == P_LIGHT ? L"Brightness" : L"Sound Output", 48, 14, 200, ink(), font(15, 700));
         if (page == P_KEY) { paintKey(s); return; }
@@ -902,7 +903,7 @@ struct Quick : Pane {
         const bool wifi = page == P_WIFI && g_radio.wifi == 1, allow = wifi && g_wlan.denied;
         if (wifi && !allow) {
             const bool on = zone(w - 104, 8, 34, 34, Q_FRESH);
-            if (on) roundRect(s, w - 104, 8, 34, 34, 11, plate());
+            if (on) lens(s, w - 104, 8, 34, 34, 11);
             glassIcon(s, IC_REFRESH, w - 96, 16, 18, ink(seek ? .45f : 1));
         }
         const float top = 48, end = h_() - (page == P_WIFI ? wifi && !allow ? 38 : 12 : 50);
@@ -951,7 +952,7 @@ struct Quick : Pane {
         }
         fillRect(s, 16, end + 4, w - 32, 1, ink(.13f));
         auto link = [&](float y, int id, const wchar_t* t) {
-            if (zone(8, y, w - 16, 34, id)) roundRect(s, 8, y, w - 16, 34, 11, plate());
+            if (zone(8, y, w - 16, 34, id)) lens(s, 8, y, w - 16, 34, 11);
             text(s, t, 20, y + 8, w - 40, ink(.92f), font(12.5f, 600));
         };
         link(h_() - 41, Q_MORE, page == P_BT ? L"Pair a New Device" : page == P_LIGHT ? L"Display Settings" : L"More Sound Settings");
@@ -1129,9 +1130,9 @@ struct Calendar : Pane {
         f.wYear = (WORD)yy; f.wMonth = (WORD)mm; f.wDay = 1;
         float y = 84;
         roundRect(s, 12, y, w - 24, 222, 17, plate());
-        if (zone(20, y + 6, 200, 28, C_TODAY) && month) roundRect(s, 20, y + 6, 200, 28, 9, plate());
+        if (zone(20, y + 6, 200, 28, C_TODAY) && month) lens(s, 20, y + 6, 200, 28, 9);
         text(s, date(f, L"MMMM yyyy"), 28, y + 11, 200, ink(), font(13.5f, 700));
-        for (int i = 0; i < 2; i++) { const float x = w - 84 + i * 32; if (zone(x, y + 6, 28, 28, C_PREV + i)) roundRect(s, x, y + 6, 28, 28, 9, plate()); glassIcon(s, IC_LEFT + i, x + 6, y + 12, 16, ink()); }
+        for (int i = 0; i < 2; i++) { const float x = w - 84 + i * 32; if (zone(x, y + 6, 28, 28, C_PREV + i)) lens(s, x, y + 6, 28, 28, 9); glassIcon(s, IC_LEFT + i, x + 6, y + 12, 16, ink()); }
         DWORD first = 0;  // 0 = Monday
         GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER, (LPWSTR)&first, 2);
         const float cell = (w - 48) / 7;
@@ -1177,7 +1178,7 @@ struct Calendar : Pane {
         (void)top;
         s.unclip();
         fillRect(s, 16, end + 3, w - 32, 1, ink(.13f));
-        if (zone(8, end + 7, w - 16, 32, C_ALL)) roundRect(s, 8, end + 7, w - 16, 32, 11, plate());
+        if (zone(8, end + 7, w - 16, 32, C_ALL)) lens(s, 8, end + 7, w - 16, 32, 11);
         text(s, L"All Windows Notifications", 20, end + 14, w - 40, ink(.92f), font(12.5f, 600));
     }
     void act(int id, int arg) override {
@@ -1226,7 +1227,7 @@ struct Tray : Pane {
     void grid(Surf& s, const std::vector<TrayItem>& v, float top, wstr& name) {
         for (int i = 0; i < (int)v.size() && i < rows * COLS; i++) {
             const float x = 12 + (i % COLS) * 44.f, y = top + (i / COLS) * 44.f;
-            if (zone(x, y, 44, 44, T_ICON, v[i].id, SL_CARRY)) { roundRect(s, x + 2, y + 2, 40, 40, 11, plate(1.5f)); name = v[i].tip; }
+            if (zone(x, y, 44, 44, T_ICON, v[i].id, SL_CARRY)) { lens(s, x + 2, y + 2, 40, 40, 11); name = v[i].tip; }
             const Surf& p = v[i].img;
             if (v[i].id != moving) glassPic(s, p, (int)roundf((x + 22) * S - p.w / 2.f), (int)roundf((y + 22) * S - p.h / 2.f));
         }
@@ -1328,7 +1329,7 @@ void panelSeen(const wstr& aumid, const wstr& exe, const wstr& name) {
 }
 
 // ================================================================ Start
-struct Prog { wstr name, id, low; int key = 0, asked = 0, cat = 0; unsigned used = 0; bool junk = false; Surf icon, mini, small28; };  // id = its name in the list of installed apps
+struct Prog { wstr name, id, low; int key = 0, asked = 0, cat = 0; unsigned used = 0; bool junk = false, lost = false; Surf icon, mini, small28; };  // id = its name in the list of installed apps
 static std::vector<Prog> g_progs;
 static int g_progKey = 1;
 static const GUID ID_ShellItem = { 0x43826d1e, 0xe718, 0x42ee, { 0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe } }, ID_EnumItems = { 0x70629033, 0xe363, 0x4a28, { 0xa5, 0x67, 0x0d, 0xb7, 0x80, 0x06, 0xe6, 0xd7 } }, BH_Enum = { 0x94f60519, 0x2850, 0x4924, { 0xaa, 0x5a, 0xd1, 0x5e, 0x84, 0x86, 0x80, 0x39 } };
@@ -1388,6 +1389,20 @@ static void windowsTools(std::vector<Prog>& v) {  // Services, Event Viewer...: 
         FindClose(h);
     }
 }
+// The program was removed, but its shortcut stayed behind. A drive that is not there now may come back, so that does not count.
+static bool gone(IShellItem* i) {
+    static const GUID item2 = { 0x7e9fb0d3, 0x919f, 0x4307, { 0xab, 0x2e, 0x9b, 0x18, 0x60, 0x31, 0x0c, 0x93 } };
+    static const PROPERTYKEY target = { { 0xB9B4B3FC, 0x2B51, 0x4A42, { 0xB5, 0xD8, 0x32, 0x41, 0x46, 0xAF, 0xCF, 0x25 } }, 2 };
+    IShellItem2* s = 0;
+    LPWSTR v = 0;
+    wstr f;
+    if (FAILED(i->QueryInterface(item2, (void**)&s)) || !s) return false;
+    if (SUCCEEDED(s->GetString(target, &v)) && v) { f = v; SYS("ole32.dll", CoTaskMemFree)(v); }
+    s->Release();
+    if (f.size() < 4 || f[1] != L':' || f[2] != L'\\' || GetFileAttributesW(f.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+    const DWORD e = GetLastError();
+    return (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) && GetFileAttributesW(f.substr(0, 3).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
 static DWORD WINAPI appsThread(void*) {
     SYS("ole32.dll", CoInitializeEx)(0, COINIT_APARTMENTTHREADED);
     auto* out = new std::vector<Prog>;
@@ -1399,6 +1414,7 @@ static DWORD WINAPI appsThread(void*) {
             auto get = [&](SIGDN k) { LPWSTR n = 0; wstr r; if (SUCCEEDED(i->GetDisplayName(k, &n)) && n) { r = n; SYS("ole32.dll", CoTaskMemFree)(n); } return r; };
             Prog p;
             p.name = get(SIGDN_NORMALDISPLAY); p.id = get(SIGDN_PARENTRELATIVEPARSING); p.low = lower(p.name); p.cat = guessCat(p.name, p.id); p.junk = notApp(p.low, p.id);
+            p.lost = gone(i); p.junk |= p.lost;
             if (!p.name.empty() && !p.id.empty()) out->push_back(p);
             drop(i);
         }
@@ -1414,11 +1430,21 @@ static DWORD WINAPI appsThread(void*) {
 
 // How the user arranged Start: pinned apps and folders on Home, hidden apps, apps moved to another category.
 struct Entry { wstr name; std::vector<wstr> ids; bool folder; };  // not a folder: one id
-static std::vector<Entry> g_home;
+// The tabs of Start. Home and the user's own ones are pages that can be arranged; the other two show everything there is.
+enum { V_HOME, V_ALL, V_CATS, V_OWN, TABS_MAX = 8 };
+struct StartTab { int kind; wstr name; std::vector<Entry> list; };
+static std::vector<StartTab> g_tabs = { { V_HOME, L"Home", {} }, { V_ALL, L"All Apps", {} }, { V_CATS, L"Categories", {} } };
+static int g_tab;
+static const char* const TABKIND[] = { "home", "all", "cats", "own" };
+static int view() { return g_tabs[g_tab].kind; }
+static bool isPage(int t) { return g_tabs[t].kind == V_HOME || g_tabs[t].kind == V_OWN; }
+static int tabOf(int kind) { for (int i = 0; i < (int)g_tabs.size(); i++) if (g_tabs[i].kind == kind) return i; return -1; }
+static std::vector<Entry>& homeList() { return g_tabs[max(0, tabOf(V_HOME))].list; }
+static int pageTab() { return isPage(g_tab) ? g_tab : max(0, tabOf(V_HOME)); }  // what is arranged from here: this page, or Home
+static std::vector<Entry>& page() { return g_tabs[pageTab()].list; }
 static std::vector<wstr> g_hidden;
 static std::vector<std::pair<wstr, int>> g_moved;  // id, category
 static bool g_ownHome;        // the user changed Home; until then it holds what is used most
-static int g_view;
 static int g_cols = 6, g_high = 620;  // the size of Start: icons side by side, height
 enum { COLS_MIN = 5, COLS_MAX = 12, HIGH_MIN = 460, HIGH_MAX = 1100 };
 static wstr g_startFile;
@@ -1454,10 +1480,13 @@ static int catOf(const Prog& p) { for (auto& m : g_moved) if (m.first == p.id) r
 static bool isHidden(const wstr& id) { return std::find(g_hidden.begin(), g_hidden.end(), id) != g_hidden.end(); }
 static bool listed(int i) { return !g_progs[i].junk && !isHidden(g_progs[i].id); }
 static int progOf(const wstr& id) { for (int i = 0; i < (int)g_progs.size(); i++) if (g_progs[i].id == id) return i; return -1; }
+static int homeProg(const wstr& id) { const int i = progOf(id); return i >= 0 && g_progs[i].lost ? -1 : i; }  // a removed program keeps its place on Home, in case it comes back
 
 void panelInit(const wstr& dir) {
     g_startFile = dir + L"\\start.ini";
     const std::string all = readFile(g_startFile);
+    int into = 0, at = 0;              // the tab the next apps belong to; -1 = one this version does not know
+    bool tabs = false;
     for (size_t a = 0; a < all.size();) {
         size_t b = all.find('\n', a);
         if (b == std::string::npos) b = all.size();
@@ -1468,44 +1497,63 @@ void panelInit(const wstr& dir) {
         if (e == std::string::npos) continue;
         const std::string k = line.substr(0, e);
         const wstr v = utf16(line.c_str() + e + 1);
-        if (k == "view") g_view = max(0, min(2, (int)wcstol(v.c_str(), 0, 10)));
+        if (k == "view") at = (int)wcstol(v.c_str(), 0, 10);
         if (k == "cols") g_cols = max((int)COLS_MIN, min((int)COLS_MAX, (int)wcstol(v.c_str(), 0, 10)));
         if (k == "height") g_high = max((int)HIGH_MIN, min((int)HIGH_MAX, (int)wcstol(v.c_str(), 0, 10)));
         if (k == "own") g_ownHome = v == L"1";
         if (v.empty()) continue;
-        if (k == "app") g_home.push_back({ L"", { v }, false });
-        if (k == "folder") g_home.push_back({ v, {}, true });
-        if (k == "in" && !g_home.empty() && g_home.back().folder) g_home.back().ids.push_back(v);
-        if (k == "hidden") g_hidden.push_back(v);
         const size_t bar = v.find(L'|');
+        if (k == "tab" && bar != wstr::npos) {  // Home's own apps stand before the first of these
+            if (!tabs) { tabs = true; std::vector<Entry> home; home.swap(homeList()); g_tabs.clear(); g_tabs.push_back({ -1, L"", home }); }
+            into = -1;
+            for (int c = 0; c <= V_OWN; c++) if (utf8(v.substr(0, bar)) == TABKIND[c] && (c == V_OWN || tabOf(c) < 0) && g_tabs.size() <= TABS_MAX) {
+                g_tabs.push_back({ c, v.substr(bar + 1), {} });
+                into = (int)g_tabs.size() - 1;
+                if (c == V_HOME) g_tabs[into].list.swap(g_tabs[0].list);
+            }
+            continue;
+        }
+        if (into >= 0) {
+            auto& l = g_tabs[into].list;
+            if (k == "app") l.push_back({ L"", { v }, false });
+            if (k == "folder") l.push_back({ v, {}, true });
+            if (k == "in" && !l.empty() && l.back().folder) l.back().ids.push_back(v);
+        }
+        if (k == "hidden") g_hidden.push_back(v);
         if (k == "category" && bar != wstr::npos) for (int c = 0; c < K_COUNT; c++) if (v.compare(0, bar, CATS[c]) == 0) g_moved.push_back({ v.substr(bar + 1), c });
     }
+    if (tabs) { if (tabOf(V_HOME) < 0) { g_tabs[0].kind = V_HOME; g_tabs[0].name = L"Home"; } else g_tabs.erase(g_tabs.begin()); }
+    g_tab = max(0, min((int)g_tabs.size() - 1, at));
 }
 static void saveStart() {
-    std::string o = "view=" + std::to_string(g_view) + "\ncols=" + std::to_string(g_cols) + "\nheight=" + std::to_string(g_high) + "\n";
-    if (g_ownHome) {
-        o += "own=1\n";
-        for (auto& e : g_home) { if (e.folder) o += "folder=" + utf8(e.name) + "\n"; for (auto& id : e.ids) o += (e.folder ? "in=" : "app=") + utf8(id) + "\n"; }
-    }
+    std::string o = "view=" + std::to_string(g_tab) + "\ncols=" + std::to_string(g_cols) + "\nheight=" + std::to_string(g_high) + "\n";
+    auto put = [&](const std::vector<Entry>& l) { for (auto& e : l) { if (e.folder) o += "folder=" + utf8(e.name) + "\n"; for (auto& id : e.ids) o += (e.folder ? "in=" : "app=") + utf8(id) + "\n"; } };
+    if (g_ownHome) { o += "own=1\n"; put(homeList()); }
     for (auto& h : g_hidden) o += "hidden=" + utf8(h) + "\n";
     for (auto& m : g_moved) o += "category=" + utf8(CATS[m.second]) + "|" + utf8(m.first) + "\n";
+    for (auto& t : g_tabs) { o += std::string("tab=") + TABKIND[t.kind] + "|" + utf8(t.name) + "\n"; if (t.kind == V_OWN) put(t.list); }
     if (!g_startFile.empty()) writeFile(g_startFile, o);
 }
+// Every change can be taken back, until the app is closed.
+struct StartPast { std::vector<StartTab> tabs; int tab; std::vector<wstr> hidden; std::vector<std::pair<wstr, int>> moved; bool own; };
+static std::vector<StartPast> g_past;
+static void keep() { if (g_past.size() >= 30) g_past.erase(g_past.begin()); g_past.push_back({ g_tabs, g_tab, g_hidden, g_moved, g_ownHome }); }
 static void firstHome() {  // nothing arranged yet: what is used most
     if (g_ownHome) return;
+    auto& home = homeList();
     std::vector<int> v;
     for (int i = 0; i < (int)g_progs.size(); i++) if (g_progs[i].used && listed(i)) v.push_back(i);
     std::stable_sort(v.begin(), v.end(), [](int a, int b) { return g_progs[a].used > g_progs[b].used; });
     if (v.size() > 18) v.resize(18);
-    g_home.clear();
-    for (int i : v) g_home.push_back({ L"", { g_progs[i].id }, false });
+    home.clear();
+    for (int i : v) home.push_back({ L"", { g_progs[i].id }, false });
     if (v.size() >= 6) return;
-    g_home.clear();                // Windows does not count here (a privacy setting): a folder for every category
+    home.clear();                // Windows does not count here (a privacy setting): a folder for every category
     for (int k = 0; k < K_COUNT; k++) {
         Entry e = { CATS[k], {}, true };
         for (auto& p : g_progs) if (catOf(p) == k && !p.junk && !isHidden(p.id)) e.ids.push_back(p.id);
         if (e.ids.size() == 1) { e.name.clear(); e.folder = false; }
-        if (!e.ids.empty()) g_home.push_back(e);
+        if (!e.ids.empty()) home.push_back(e);
     }
 }
 static Surf shrink(const Surf& a, int n) {  // a small copy, every pixel the average of those it covers
@@ -1522,21 +1570,28 @@ static Surf shrink(const Surf& a, int n) {  // a small copy, every pixel the ave
 }
 
 struct Start : Pane {
-    enum { S_APP = 1, S_TOP, S_FILES, S_SET, S_POWER, S_FIND, S_TAB, S_BOX, S_CAT, S_BACK, S_NAME, S_HIDDEN, S_SIZE, S_EDGE };
-    enum { V_HOME, V_ALL, V_CATS };
-    enum { I_NONE, I_FOLDER, I_CAT, I_HIDDEN };    // a page of its own, over the view
+    enum { S_APP = 1, S_TOP, S_FILES, S_SET, S_POWER, S_FIND, S_TAB, S_BOX, S_CAT, S_BACK, S_NAME, S_HIDDEN, S_SIZE, S_EDGE, S_VOID, S_PICK, S_PLUS, S_BAR, S_ADD, S_UNDO };
+    enum { I_NONE, I_FOLDER, I_CAT, I_HIDDEN, I_ADD };  // a page of its own, over the view; I_ADD = all apps, to choose some for this page or its folder
+    enum { B_FOLDER = 1, B_TAB, B_GONE, B_HIDE, B_ALL, B_DONE, B_ADD };  // the buttons for what is selected
     struct Cell { int prog, entry; };              // prog -1 = a folder; entry = its place on Home or in the folder, -1 elsewhere
     wstr find, name;
     std::vector<Cell> cells;
     std::vector<int> top, box[K_COUNT];            // positions in g_progs
-    int inside = I_NONE, who = 0;                  // who = entry on Home or category
+    int inside = I_NONE, who = 0;                  // who = entry on the page or category; I_ADD: the folder, -1 = the page itself
     bool naming = false, fresh = false;            // fresh = the first letter replaces the old name
     int sel = -1;
     float scroll = 0, tall = 0, gridTop = 0;
     bool drag_ = false;                            // an app is being dragged
     Cell what = {}; float dx = 0, dy = 0;
-    int join = -1, gap = -1, onCat = -1;           // where it would go: into this cell, before this cell, to this category
-    bool onHome = false, onBack = false;
+    std::vector<Cell> carried;                     // all that is dragged along with it
+    std::vector<wstr> picks, picks0;               // what is selected (keyOf); before the frame was drawn
+    bool picking = false;                          // a click selects instead of opening
+    int last = -1;                                 // the cell selected last, for Shift
+    bool band = false; float bandX = 0, bandY = 0; // a frame is drawn around cells, from this point of the list on
+    int nameTab = -1;                              // the tab that gets a new name
+    wstr said; ULONGLONG saidAt = 0;               // what was removed just now, with a button to undo it
+    int join = -1, gap = -1, onCat = -1, onTab = -1;           // where it would go: into this cell, before this cell, to this category
+    bool onBack = false;
     POINT at = {};
     bool caret = true;
     static constexpr float CW = 90, CH = 88, LIST = 106, BOX = 172, BOXH = 206, LINE = 42;
@@ -1545,7 +1600,8 @@ struct Start : Pane {
     HWND ghost = 0; int gCols = 0, gHigh = 0;      // while the size is dragged: how large it would be
 
     void open() {
-        find.clear(); inside = I_NONE; naming = drag_ = false;
+        find.clear(); inside = I_NONE; naming = drag_ = picking = band = false; nameTab = -1;
+        picks.clear(); said.clear();
         build();
         put();
         thread(appsThread);  // something may have been installed since
@@ -1607,8 +1663,8 @@ struct Start : Pane {
         DestroyWindow(ghost); ghost = 0;
         if (how == 1 && (gCols != cols || gHigh != (int)h)) resize(gCols, gHigh);
     }
-    LPCWSTR cursor() override { return hot.id == S_EDGE ? hot.arg == 1 ? IDC_SIZENS : hot.arg == 3 ? IDC_SIZENWSE : hot.arg == 4 ? IDC_SIZENESW : IDC_SIZEWE : hot.id ? IDC_HAND : IDC_ARROW; }
-    bool asList() const { return g_view == V_ALL && find.empty() && inside == I_NONE; }  // names under each other, like the Start of Windows
+    LPCWSTR cursor() override { return hot.id == S_EDGE ? hot.arg == 1 ? IDC_SIZENS : hot.arg == 3 ? IDC_SIZENWSE : hot.arg == 4 ? IDC_SIZENESW : IDC_SIZEWE : hot.id && hot.id != S_VOID ? IDC_HAND : IDC_ARROW; }
+    bool asList() const { return view() == V_ALL && find.empty() && inside == I_NONE; }  // names under each other, like the Start of Windows
     static wstr letter(const Prog& p) { const wchar_t c = p.low.empty() ? L'#' : p.low[0]; return IsCharAlphaW(c) ? upper1(c) : wstr(L"#"); }
     static wstr upper1(wchar_t c) { CharUpperBuffW(&c, 1); return wstr(1, c); }
     float place() {                                // fills spot; the height of all cells together
@@ -1627,40 +1683,78 @@ struct Start : Pane {
     }
     int lineCols() const { return max(1, (int)((cols * CW) / 250)); }
     float lineW() const { return cols * CW / lineCols(); }
-    void closed() override { if (naming) endName(); drag_ = false; if (ghost) { DestroyWindow(ghost); ghost = 0; } }
+    void closed() override { if (naming) endName(); drag_ = band = false; if (ghost) { DestroyWindow(ghost); ghost = 0; } }
     void build() {
         cells.clear(); top.clear();
         for (auto& b : box) b.clear();
         const wstr f = lower(find);
         const int n = (int)g_progs.size();
-        if (inside == I_FOLDER && (who >= (int)g_home.size() || !g_home[who].folder)) inside = I_NONE;
-        if (!f.empty()) {
+        if (inside == I_FOLDER && (who >= (int)page().size() || !page()[who].folder)) inside = I_NONE;
+        if (inside == I_ADD) {                     // what is not there yet
+            std::vector<wstr> have;
+            if (who >= 0 && who < (int)page().size()) have = page()[who].ids; else for (auto& e : page()) if (!e.folder) have.push_back(e.ids[0]);
+            for (int i = 0; i < n; i++) if (listed(i) && (f.empty() || g_progs[i].low.find(f) != wstr::npos) && std::find(have.begin(), have.end(), g_progs[i].id) == have.end()) cells.push_back({ i, -1 });
+        } else if (!f.empty()) {
             for (int late = 0; late < 2; late++) for (int pass = 0; pass < 3; pass++) for (int i = 0; i < n; i++) {  // begins with it, a word begins with it, has it anywhere; hidden ones last
                 const size_t p = g_progs[i].low.find(f), q = g_progs[i].low.find(L" " + f);
                 if (p != wstr::npos && pass == (p == 0 ? 0 : q != wstr::npos ? 1 : 2) && late == (int)!listed(i)) cells.push_back({ i, -1 });
             }
         } else if (inside == I_FOLDER) {
-            for (int k = 0; k < (int)g_home[who].ids.size(); k++) { const int i = progOf(g_home[who].ids[k]); if (i >= 0) cells.push_back({ i, k }); }
+            for (int k = 0; k < (int)page()[who].ids.size(); k++) { const int i = homeProg(page()[who].ids[k]); if (i >= 0) cells.push_back({ i, k }); }
         } else if (inside == I_HIDDEN) {
             for (int i = 0; i < n; i++) if (isHidden(g_progs[i].id)) cells.push_back({ i, -1 });
         } else if (inside == I_CAT) {
             for (int i = 0; i < n; i++) if (catOf(g_progs[i]) == who && listed(i)) cells.push_back({ i, -1 });
-        } else if (g_view == V_HOME) {
-            for (int k = 0; k < (int)g_home.size(); k++) { const int i = g_home[k].folder ? -1 : progOf(g_home[k].ids[0]); if (i >= 0 || g_home[k].folder) cells.push_back({ i, k }); }
+        } else if (isPage(g_tab)) {
+            auto& l = page();
+            for (int k = 0; k < (int)l.size(); k++) { const int i = l[k].folder ? -1 : homeProg(l[k].ids[0]); if (i >= 0 || l[k].folder) cells.push_back({ i, k }); }
         } else {
             for (int i = 0; i < n; i++) if (listed(i)) {
-                if (g_view == V_ALL) cells.push_back({ i, -1 });
-                if (g_view == V_ALL && g_progs[i].used) top.push_back(i);
-                if (g_view == V_CATS) box[catOf(g_progs[i])].push_back(i);
+                if (view() == V_ALL) cells.push_back({ i, -1 });
+                if (view() == V_ALL && g_progs[i].used) top.push_back(i);
+                if (view() == V_CATS) box[catOf(g_progs[i])].push_back(i);
             }
             auto more = [](int a, int b) { return g_progs[a].used > g_progs[b].used; };
             std::stable_sort(top.begin(), top.end(), more);
             for (auto& b : box) std::stable_sort(b.begin(), b.end(), more);
             if (top.size() > (size_t)cols) top.resize(cols);
-            if (g_view == V_ALL) std::stable_partition(cells.begin(), cells.end(), [](const Cell& c) { return letter(g_progs[c.prog]) == L"#"; });
+            if (view() == V_ALL) std::stable_partition(cells.begin(), cells.end(), [](const Cell& c) { return letter(g_progs[c.prog]) == L"#"; });
         }
         sel = f.empty() || cells.empty() ? -1 : 0;
-        scroll = 0;
+        scroll = 0; last = -1;
+    }
+    // ---------------- what is selected
+    static wstr keyOf(const Cell& c) { return c.prog < 0 ? L"\x2" + std::to_wstring(c.entry) : g_progs[c.prog].id; }
+    bool picked(const Cell& c) const { return !picks.empty() && std::find(picks.begin(), picks.end(), keyOf(c)) != picks.end(); }
+    void pick(const Cell& c, bool on) {
+        const wstr k = keyOf(c);
+        const auto it = std::find(picks.begin(), picks.end(), k);
+        if (on && it == picks.end()) picks.push_back(k);
+        if (!on && it != picks.end()) picks.erase(it);
+    }
+    std::vector<Cell> chosen() const {             // in the order of the page
+        std::vector<Cell> v;
+        for (auto& c : cells) if (picked(c)) v.push_back(c);
+        for (auto& k : picks) if (k[0] != 2) {     // found by a search before, or not in the grid at all
+            const int i = progOf(k);
+            bool has = i < 0;
+            for (auto& c : v) has |= c.prog == i;
+            if (!has) v.push_back({ i, -1 });
+        }
+        return v;
+    }
+    bool selecting() const { return picking || inside == I_ADD || !picks.empty(); }
+    bool onPage() const { return find.empty() && (inside == I_FOLDER || (inside == I_NONE && isPage(g_tab))); }  // entry in cells counts
+    void mark(Surf& s, const Cell& c, float cx, float cy) {
+        if (!selecting()) return;
+        const bool on = picked(c);
+        circle(s, cx, cy, 9, 0, on ? Col{ 0x0A84FF, 1 } : Col{ 0x000000, .3f });
+        circle(s, cx, cy, 9, 1.3f, { 0xFFFFFF, on ? .95f : .6f });
+        if (on) glassIcon(s, IC_CHECK, cx - 6, cy - 6, 12, { 0xFFFFFF, 1 });
+    }
+    bool away(const Cell& c) const {               // it hangs on the mouse
+        if (drag_) for (auto& o : carried) if (o.prog == c.prog && o.entry == c.entry) return true;
+        return false;
     }
     void again() { const float at = scroll; build(); scroll = at; redraw(); }  // same place after a change
     void icon(Prog& p) { const int n = (int)roundf(40 * S); if (p.asked != n) { p.asked = n; p.icon.release(); p.mini.release(); p.small28.release(); deskAskIcon(g_msg, p.key, L"shell:AppsFolder\\" + p.id, n); } }
@@ -1674,60 +1768,97 @@ struct Start : Pane {
             if (p.mini.p) blit(s, p.mini, (int)roundf((x + g + (k % 2) * (16 + g)) * S), (int)roundf((y + g + (k / 2) * (16 + g)) * S), 1);
         }
     }
+    void initial(Surf& s, const Prog& p, float x, float y, float size) {  // no icon (yet)
+        roundRect(s, x, y, size, size, size * .28f, plate(1.6f));
+        TextOpt o = font(size * .45f, 600, AL_CENTER);
+        wstr c = p.name.substr(0, 1);
+        CharUpperBuffW(&c[0], (DWORD)c.size());
+        text(s, c, x, y + size * .2f, size, ink(.9f), o);
+    }
     void face(Surf& s, int i, float x, float y) {  // 40 x 40
         Prog& p = g_progs[i];
         icon(p);
         if (p.icon.p) blit(s, p.icon, (int)roundf(x * S), (int)roundf(y * S), 1);
-        else roundRect(s, x, y, 40, 40, 11, plate());
+        else initial(s, p, x, y, 40);
     }
-    std::vector<int> content(int entry) const { std::vector<int> v; for (auto& id : g_home[entry].ids) { const int i = progOf(id); if (i >= 0) v.push_back(i); } return v; }
+    std::vector<int> content(int entry) const { std::vector<int> v; if (entry < (int)page().size()) for (auto& id : page()[entry].ids) { const int i = homeProg(id); if (i >= 0) v.push_back(i); } return v; }
+    static bool cutOff(const wstr& t, float width, TextOpt o) { const LONG a = textSize(t, width, o).cy; if (o.maxLines < 2) return textSize(t, 2000, o).cx > width * S; o.maxLines++; return textSize(t, width, o).cy > a; }
     void cell(Surf& s, const Cell& c, float x, float y, int id, int arg, bool lit) {
         if ((y + CH) * S < s.cy0 || y * S > s.cy1) return;
-        if (zone(x, y, CW, CH, id, arg, SL_CARRY) || lit) roundRect(s, x + 3, y + 1, CW - 6, CH - 2, 14, plate(lit ? 2 : 1.3f));
-        if (drag_ && id == S_APP && arg == held.arg && held.id == S_APP) return;  // it hangs on the mouse
+        const bool h = zone(x, y, CW, CH, id, arg, SL_CARRY);
+        if (lit) { roundRect(s, x + 3, y + 1, CW - 6, CH - 2, 16, plate()); glassDrop(s, x + 3, y + 1, CW - 6, CH - 2, 16, 1); }
+        if (away(c)) return;
+        if (picked(c)) roundRect(s, x + 3, y + 1, CW - 6, CH - 2, 16, { 0x0A84FF, .32f }, { 0x0A84FF, .8f });
+        if (h) lens(s, x + 3, y + 1, CW - 6, CH - 2, 16);
         if (c.prog < 0) minis(s, content(c.entry), 0, x + (CW - 46) / 2, y + 6, 46);
         else face(s, c.prog, x + (CW - 40) / 2, y + 9);
         TextOpt o = font(11.5f, 500, AL_CENTER);
         o.maxLines = 2;
-        text(s, c.prog < 0 ? g_home[c.entry].name : g_progs[c.prog].name, x + 6, y + 53, CW - 12, ink(.95f), o);
+        const wstr& t = c.prog < 0 ? page()[c.entry].name : g_progs[c.prog].name;
+        text(s, t, x + 6, y + 53, CW - 12, ink(.95f), o);
+        mark(s, c, x + CW - 17, y + 14);
+        if (h && !drag_ && cutOff(t, CW - 12, o)) { const SIZE z = textSize(t, CW - 12, o); tip(t, x + CW / 2, y + 48, CW - 6, z.cy / S + 10); }
     }
     void line(Surf& s, int i, float x, float y) {  // an app on the list of all
         const float W = lineW();
         if ((y + LINE) * S < s.cy0 || y * S > s.cy1) return;
-        if (zone(x, y, W, LINE, S_APP, i, SL_CARRY) || i == sel) roundRect(s, x + 2, y + 1, W - 4, LINE - 2, 11, plate(i == sel ? 2 : 1.3f));
-        if (drag_ && held.id == S_APP && held.arg == i) return;
+        const bool h = zone(x, y, W, LINE, S_APP, i, SL_CARRY);
+        if (i == sel) roundRect(s, x + 2, y + 1, W - 4, LINE - 2, 12, plate(2));
+        if (away(cells[i])) return;
+        if (picked(cells[i])) roundRect(s, x + 2, y + 1, W - 4, LINE - 2, 12, { 0x0A84FF, .32f }, { 0x0A84FF, .8f });
+        if (h) lens(s, x + 2, y + 1, W - 4, LINE - 2, 12);
         Prog& p = g_progs[cells[i].prog];
         icon(p);
         if (p.icon.p && !p.small28.p) p.small28 = shrink(p.icon, (int)roundf(28 * S));
         if (p.small28.p) blit(s, p.small28, (int)roundf((x + 10) * S), (int)roundf((y + 7) * S), 1);
-        else roundRect(s, x + 10, y + 7, 28, 28, 8, plate());
-        text(s, p.name, x + 50, y + 12, W - 60, ink(.95f), font(13, 500));
+        else initial(s, p, x + 10, y + 7, 28);
+        text(s, p.name, x + 50, y + 12, W - (selecting() ? 84 : 60), ink(.95f), font(13, 500));
+        mark(s, cells[i], x + W - 19, y + LINE / 2);
+        if (h && !drag_ && cutOff(p.name, W - 60, font(13, 500))) tip(p.name, x + 50 + (W - 60) / 2, y + 8, W - 60, 26);
     }
+    float tabW() const { return min(112.f, (w - 116) / (float)g_tabs.size()); }
+    wstr pageName() const { return inside == I_ADD && who >= 0 && who < (int)page().size() ? page()[who].name : g_tabs[pageTab()].name; }
     void tabs(Surf& s) {
         const float y = 64;
-        if (!find.empty()) { text(s, L"Results", 24, y + 7, 300, ink(.8f), font(14, 700)); return; }
+        if (inside != I_ADD) {
+            if (zone(w - 48, y, 32, 32, S_PICK)) lens(s, w - 48, y, 32, 32, 11);
+            if (picking) roundRect(s, w - 48, y, 32, 32, 11, { 0x0A84FF, .9f });
+            glassIcon(s, IC_CHECK, w - 41, y + 7, 18, ink(picking ? 1 : .85f));
+        }
+        if (!find.empty() && inside != I_ADD) { text(s, L"Results", 24, y + 7, 300, ink(.8f), font(14, 700)); return; }
         if (inside != I_NONE) {
-            if (zone(14, y, 32, 32, S_BACK) || onBack) roundRect(s, 14, y, 32, 32, 11, onBack ? Col{ 0x0A84FF, .9f } : plate(1.4f));
+            if (zone(14, y, 32, 32, S_BACK)) lens(s, 14, y, 32, 32, 11);
+            if (onBack) roundRect(s, 14, y, 32, 32, 11, { 0x0A84FF, .9f });
             glassIcon(s, IC_LEFT, 21, y + 7, 18, ink());
-            const wstr t = naming ? name : inside == I_FOLDER ? g_home[who].name : inside == I_CAT ? CATS[who] : L"Hidden Apps";
-            const float tw = t.empty() ? 0 : textSize(t, 400, font(16, 700)).cx / S;
-            if (naming) roundRect(s, 50, y, max(120.f, tw + 22), 32, 10, ink(.14f), ink(.3f));
-            else if (inside == I_FOLDER && zone(50, y, tw + 22, 32, S_NAME)) roundRect(s, 50, y, tw + 22, 32, 10, plate());
+            const wstr t = naming ? name : inside == I_FOLDER ? page()[who].name : inside == I_CAT ? CATS[who] : inside == I_ADD ? L"Add Apps to " + pageName() : L"Hidden Apps";
+            const float most = w - 130, tw = t.empty() ? 0 : min(most, textSize(t, 400, font(16, 700)).cx / S);
+            if (naming) { roundRect(s, 50, y, max(120.f, tw + 22), 32, 10, ink(.14f), ink(.3f)); zone(50, y, max(120.f, tw + 22), 32, S_NAME); }
+            else if (zone(50, y, tw + 22, 32, S_NAME)) lens(s, 50, y, tw + 22, 32, 10);
             if (naming && fresh && tw > 0) roundRect(s, 58, y + 5, tw + 6, 22, 4, { 0x0A84FF, .7f });
-            text(s, t, 61, y + 5, 410, ink(), font(16, 700));
+            text(s, t, 61, y + 5, most + 2, ink(), font(16, 700));
             if (naming && caret && !fresh) fillRect(s, 62 + tw, y + 7, 1.5f, 18, ink(.9f));
             return;
         }
-        static const wchar_t* const NAME[] = { L"Home", L"All Apps", L"Categories" };
-        const float W = 112;
-        roundRect(s, 16, y, W * 3 + 6, 32, 16, ink(.1f));
-        for (int i = 0; i < 3; i++) {
+        const int n = (int)g_tabs.size();
+        const float W = tabW();
+        roundRect(s, 16, y, W * n + 6, 32, 16, ink(.1f));
+        slide(s, 19 + g_tab * W, y + 3, W, 26, 13, { 0xFFFFFF, .2f });
+        for (int i = 0; i < n; i++) {
             const float x = 19 + i * W;
-            const bool h = zone(x, y, W, 32, S_TAB, i), lit = onHome && i == V_HOME;
+            const bool h = zone(x, y, W, 32, S_TAB, i, SL_CARRY), lit = onTab == i, edit = naming && nameTab == i;
             if (lit) roundRect(s, x, y + 3, W, 26, 13, { 0x0A84FF, .95f });
-            else if (i == g_view) roundRect(s, x, y + 3, W, 26, 13, { 0xFFFFFF, .26f });
-            text(s, NAME[i], x, y + 8, W, lit ? Col{ 0xFFFFFF, 1 } : ink(i == g_view || h ? 1 : .7f), font(12.5f, i == g_view ? 700 : 500, AL_CENTER));
+            const wstr& t = edit ? name : g_tabs[i].name;
+            const TextOpt o = font(12.5f, i == g_tab ? 700 : 500, AL_CENTER);
+            const float tw = edit && !t.empty() ? min(W - 12, textSize(t, 400, o).cx / S) : 0;
+            if (edit) roundRect(s, x, y + 3, W, 26, 13, ink(.14f), ink(.4f));
+            if (edit && fresh && tw > 0) roundRect(s, x + (W - tw) / 2 - 3, y + 7, tw + 6, 18, 4, { 0x0A84FF, .7f });
+            text(s, t, x + 4, y + 8, W - 8, lit ? Col{ 0xFFFFFF, 1 } : ink(i == g_tab || h ? 1 : .7f), o);
+            if (edit && caret && !fresh) fillRect(s, x + (W + tw) / 2 + 1, y + 8, 1.5f, 16, ink(.9f));
+            if (h && !drag_ && !edit && cutOff(t, W - 8, o)) tip(t, x + W / 2, y + 4, W, 24);
         }
+        const float px = 16 + W * n + 10;
+        if (zone(px, y + 1, 30, 30, S_PLUS)) lens(s, px, y + 1, 30, 30, 15);
+        glassIcon(s, IC_PLUS, px + 7, y + 8, 16, ink(.8f));
     }
     int boxCols() const { return max(2, (int)((cols * CW + 12) / (BOX + 12))); }
     POINTFLOAT boxAt(int n) const {                // the n-th category, from the top of the list
@@ -1754,10 +1885,16 @@ struct Start : Pane {
                     text(s, L"+" + std::to_wstring(b.size() - 3), cx, cy + 55, 76, ink(.8f), font(10.5f, 600, AL_CENTER));
                     continue;
                 }
-                if (zone(cx, cy, 76, 76, S_BOX, k * 1000 + (int)j, SL_CARRY)) roundRect(s, cx + 1, cy, 74, 76, 16, plate(1.4f));
-                if (drag_ && held.id == S_BOX && held.arg == k * 1000 + (int)j) continue;
+                const bool h2 = zone(cx, cy, 76, 76, S_BOX, k * 1000 + (int)j, SL_CARRY);
+                if (h2) lens(s, cx + 1, cy, 74, 76, 16);
+                const Cell c = { b[j], -1 };
+                if (away(c)) continue;
+                if (picked(c)) roundRect(s, cx + 1, cy, 74, 76, 16, { 0x0A84FF, .32f }, { 0x0A84FF, .8f });
                 face(s, b[j], cx + 18, cy + 8);
-                text(s, g_progs[b[j]].name, cx + 4, cy + 55, 68, ink(.9f), font(10.5f, 500, AL_CENTER));
+                const wstr& t = g_progs[b[j]].name;
+                text(s, t, cx + 4, cy + 55, 68, ink(.9f), font(10.5f, 500, AL_CENTER));
+                mark(s, c, cx + 62, cy + 13);
+                if (h2 && !drag_ && cutOff(t, 68, font(10.5f, 500, AL_CENTER))) tip(t, cx + 38, cy + 50, 74, 25);
             }
         }
         y += (n + boxCols() - 1) / boxCols() * BOXH;
@@ -1765,7 +1902,7 @@ struct Start : Pane {
     void paint(Surf& s) override {
         for (int i = 0; i < 3; i++) zone(i == 2 ? w - 6 : 0, 0, i == 1 ? w : 6, i == 1 ? 7 : h, S_EDGE, i, SL_CARRY);  // left, top, right
         for (int i = 0; i < 2; i++) zone(i ? w - 20 : 0, 0, 20, 20, S_EDGE, 3 + i, SL_CARRY);  // the corners
-        if (zone(w - 54, 16, 38, 38, S_SIZE, 0, SL_CARRY)) roundRect(s, w - 54, 16, 38, 38, 19, plate(1.6f));
+        if (zone(w - 54, 16, 38, 38, S_SIZE, 0, SL_CARRY)) lens(s, w - 54, 16, 38, 38, 19);
         glassIcon(s, IC_SIZE, w - 45, 25, 20, ink(.85f));
         roundRect(s, 16, 16, w - 78, 38, 19, ink(.12f), ink(.12f));
         glassIcon(s, IC_SEARCH, 29, 26, 18, ink(.7f));
@@ -1775,8 +1912,9 @@ struct Start : Pane {
         tabs(s);
         const float end = h - 60;
         s.clip(0, LIST, w, end - LIST);
+        zone(7, LIST, w - 14, end - LIST, S_VOID, 0, SL_CARRY);  // under everything in the list
         float y = LIST - scroll;
-        const bool cats = find.empty() && inside == I_NONE && g_view == V_CATS;
+        const bool cats = find.empty() && inside == I_NONE && view() == V_CATS;
         if (!top.empty()) {
             text(s, L"Most Used", 24, y + 4, 200, ink(.65f), font(12, 600));
             y += 24;
@@ -1803,25 +1941,43 @@ struct Start : Pane {
         TextOpt note = font(13);
         note.maxLines = 4;
         if (g_progs.empty()) text(s, L"One moment...", 24, y + 8, 300, ink(.6f), note);
-        else if (cells.empty() && !cats) { text(s, !find.empty() ? L"No app with that name." : inside == I_HIDDEN ? L"No hidden apps." : inside == I_FOLDER ? L"This folder is empty." : L"Nothing here yet. Right-click an app under All Apps and choose Add to Home.", 24, y + 8, w - 48, ink(.6f), note); y += 50; }
-        if (find.empty() && inside == I_NONE && g_view == V_ALL && !g_hidden.empty()) {
+        else if (cells.empty() && !cats) { text(s, !find.empty() ? L"No app with that name." : inside == I_HIDDEN ? L"No hidden apps." : inside == I_FOLDER ? L"This folder is empty." : inside == I_ADD ? L"Every app is here already." : L"Nothing here yet.", 24, y + 8, w - 48, ink(.6f), note); y += 38; }
+        if (cells.empty() && !g_progs.empty() && onPage()) {
+            const bool on = zone(24, y, 124, 34, S_ADD);
+            roundRect(s, 24, y, 124, 34, 12, { 0x0A84FF, on ? 1 : .85f });
+            glassIcon(s, IC_PLUS, 36, y + 9, 16, { 0xFFFFFF, 1 });
+            text(s, L"Add Apps", 58, y + 9, 84, { 0xFFFFFF, 1 }, font(13, 600));
+            y += 44;
+        }
+        if (find.empty() && inside == I_NONE && view() == V_ALL && !g_hidden.empty()) {
             const wstr t = L"Hidden Apps (" + std::to_wstring(g_hidden.size()) + L")";
-            if (zone(16, y + 6, w - 32, 36, S_HIDDEN)) roundRect(s, 16, y + 6, w - 32, 36, 12, plate());
+            if (zone(16, y + 6, w - 32, 36, S_HIDDEN)) lens(s, 16, y + 6, w - 32, 36, 12);
             glassIcon(s, IC_HIDE, 28, y + 15, 18, ink(.8f));
             text(s, t, 56, y + 15, 300, ink(.9f), font(12.5f, 600));
             y += 46;
+        }
+        if (band) {
+            const float y0 = bandY - scroll + LIST, l = min(bandX, dx), t = min(y0, dy);
+            roundRect(s, l, t, max(1.f, fabsf(dx - bandX)), max(1.f, fabsf(dy - y0)), 6, { 0x0A84FF, .2f }, { 0x0A84FF, .9f });
         }
         tall = max(0.f, y + scroll - end + 8);
         if (tall > 0) { const float all = end - LIST, bar = max(30.f, all * all / (all + tall)); roundRect(s, w - 9, LIST + (all - bar) * scroll / tall, 4, bar, 2, ink(.28f)); }
         s.unclip();
         fillRect(s, 16, end, w - 32, 1, ink(.13f));
         const float by = end + 11;
+        if (selecting()) { bar(s, by); hang(s); return; }
         if (!find.empty()) {
             const float fw = min(330.f, w - 172);
             const bool hh = zone(16, by, fw, 38, S_FIND);
             roundRect(s, 16, by, fw, 38, 13, plate(hh ? 1.7f : 1));
             glassIcon(s, IC_SEARCH, 28, by + 11, 16, ink(.8f));
             text(s, L"Search files for \"" + find + L"\"", 52, by + 11, fw - 48, ink(), font(12.5f, 500));
+        } else if (telling()) {
+            text(s, said, 24, by + 10, w - 262, ink(.9f), font(13, 600));
+            const float x = w - 226;
+            const bool on = zone(x, by + 2, 72, 34, S_UNDO);
+            roundRect(s, x, by + 2, 72, 34, 12, plate(on ? 2.4f : 1.6f));
+            text(s, L"Undo", x, by + 11, 72, ink(), font(13, 600, AL_CENTER));
         } else {
             const wstr n = user();
             circle(s, 36, by + 19, 16, 0, { 0x0A84FF, 1 });
@@ -1831,10 +1987,39 @@ struct Start : Pane {
         static const int ICON[] = { IC_FOLDER, IC_GEAR, IC_POWER };
         for (int i = 0; i < 3; i++) {
             const float x = w - 16 - 42 * (3 - i);
-            if (zone(x, by, 40, 38, S_FILES + i)) roundRect(s, x, by, 40, 38, 13, plate(1.6f));
+            if (zone(x, by, 40, 38, S_FILES + i)) lens(s, x, by, 40, 38, 13);
             glassIcon(s, ICON[i], x + 10, by + 9, 20, ink());
         }
-        if (drag_) { if (what.prog < 0) minis(s, content(what.entry), 0, dx - 23, dy - 23, 46); else face(s, what.prog, dx - 20, dy - 20); }
+        hang(s);
+    }
+    bool telling() const { return !said.empty() && GetTickCount64() - saidAt < 10000; }
+    void hang(Surf& s) {                           // what is dragged
+        if (!drag_) return;
+        if (what.prog < 0) minis(s, content(what.entry), 0, dx - 23, dy - 23, 46); else face(s, what.prog, dx - 20, dy - 20);
+        if (carried.size() < 2) return;
+        circle(s, dx + 20, dy - 20, 11, 0, { 0x0A84FF, 1 });
+        text(s, std::to_wstring(carried.size()), dx + 5, dy - 28, 30, { 0xFFFFFF, 1 }, font(11.5f, 700, AL_CENTER));
+    }
+    void bar(Surf& s, float by) {                  // instead of the user and the power button
+        const int n = (int)picks.size();
+        std::vector<std::pair<int, const wchar_t*>> b;
+        if (inside == I_ADD) { if (n) b.push_back({ B_ADD, L"Add" }); b.push_back({ B_DONE, L"Cancel" }); }
+        else {
+            if (!n) b.push_back({ B_ALL, L"Select All" });
+            else if (inside == I_HIDDEN) b.push_back({ B_HIDE, L"Show" });
+            else { b.push_back({ B_FOLDER, L"Folder" }); b.push_back({ B_TAB, onPage() ? L"Move to" : L"Add to" }); if (onPage()) b.push_back({ B_GONE, L"Remove" }); else b.push_back({ B_HIDE, L"Hide" }); }
+            b.push_back({ B_DONE, L"Done" });
+        }
+        float x = w - 16;
+        for (size_t i = b.size(); i--;) {
+            const float bw = textSize(b[i].second, 200, font(12.5f, 600)).cx / S + 24;
+            x -= bw;
+            const bool on = zone(x, by + 2, bw, 34, S_BAR, b[i].first), blue = b[i].first == B_ADD;
+            roundRect(s, x, by + 2, bw, 34, 12, blue ? Col{ 0x0A84FF, on ? 1 : .85f } : plate(on ? 2.4f : 1.4f));
+            text(s, b[i].second, x, by + 11, bw, ink(), font(12.5f, 600, AL_CENTER));
+            x -= 7;
+        }
+        text(s, n ? std::to_wstring(n) + L" selected" : wstr(L"Click what you want to select"), 22, by + 11, x - 24, ink(.9f), font(13, 600));
     }
     static const wstr& user() {
         static wstr n;
@@ -1842,116 +2027,368 @@ struct Start : Pane {
         return n;
     }
     // ---------------- arranging
-    void changed() { g_ownHome = true; saveStart(); }
-    static bool onHomePage(const wstr& id) { for (auto& e : g_home) if (!e.folder && e.ids[0] == id) return true; return false; }
-    static void takeOut(const wstr& id, bool loose, bool folders) {  // from Home itself, from its folders
-        for (size_t i = g_home.size(); i--;) {
-            auto& e = g_home[i];
-            if (e.folder ? !folders : !loose) continue;
-            e.ids.erase(std::remove(e.ids.begin(), e.ids.end(), id), e.ids.end());
-            if (e.ids.empty()) g_home.erase(g_home.begin() + i);
+    void changed() { if (pageTab() == tabOf(V_HOME)) g_ownHome = true; saveStart(); }
+    static bool loose(const std::vector<Entry>& l, const wstr& id) { for (auto& e : l) if (!e.folder && e.ids[0] == id) return true; return false; }
+    static void takeOut(std::vector<Entry>& l, const wstr& id, bool single, bool folders) {  // from the page itself, from its folders
+        for (size_t i = l.size(); i--;) {
+            auto& e = l[i];
+            if (e.folder ? !folders : !single) continue;
+            const auto at = std::remove(e.ids.begin(), e.ids.end(), id);
+            if (at == e.ids.end()) continue;
+            e.ids.erase(at, e.ids.end());
+            if (e.ids.empty()) l.erase(l.begin() + i);
         }
     }
     static wstr suggest(const wstr& id) { const int i = progOf(id), k = i < 0 ? K_OTHER : catOf(g_progs[i]); return k == K_OTHER ? L"Folder" : CATS[k]; }
-    void goIn(int page, int which, bool rename = false) {
-        inside = page; who = which; naming = false; find.clear();
+    void goIn(int page_, int which, bool rename = false) {
+        inside = page_; who = which; naming = false; find.clear(); picks.clear();
+        if (page_ == I_ADD) picking = false;
         build();
-        if (rename) { naming = fresh = true; name = g_home[who].name; }
+        if (rename) { naming = fresh = true; nameTab = -1; name = page()[who].name; }
+        redraw();
+    }
+    void goTab(int t, bool rename = false) {
+        g_tab = t; inside = I_NONE; naming = false; find.clear(); picks.clear();
+        saveStart(); build();
+        if (rename) { naming = fresh = true; nameTab = t; name = g_tabs[t].name; }
         redraw();
     }
     void endName() {
-        naming = false;
+        const int t = nameTab;
+        naming = false; nameTab = -1;
         while (!name.empty() && name.back() == ' ') name.pop_back();
-        if (inside == I_FOLDER && who < (int)g_home.size() && g_home[who].folder && !name.empty() && name != g_home[who].name) { g_home[who].name = name; changed(); }
+        if (name.empty()) return;
+        if (t >= 0) { if (t < (int)g_tabs.size() && name != g_tabs[t].name) { keep(); g_tabs[t].name = name; saveStart(); } return; }
+        if (inside == I_FOLDER && who < (int)page().size() && page()[who].folder && name != page()[who].name) { keep(); page()[who].name = name; changed(); }
     }
-    void back() { if (naming) endName(); inside = I_NONE; build(); redraw(); }
-    void toFolder(const wstr& id, int entry) {  // entry -1 = a new one
-        wstr mark = entry >= 0 ? g_home[entry].name : L"";
-        if (entry >= 0 && std::find(g_home[entry].ids.begin(), g_home[entry].ids.end(), id) != g_home[entry].ids.end()) return;
-        if (entry >= 0) g_home[entry].ids.push_back(L"\x1");  // keeps it alive while the app leaves its old place
-        takeOut(id, true, true);
-        if (entry < 0) { g_home.push_back({ suggest(id), { id }, true }); entry = (int)g_home.size() - 1; changed(); g_view = V_HOME; goIn(I_FOLDER, entry, true); return; }
-        for (auto& e : g_home) if (!e.ids.empty() && e.ids.back() == L"\x1") e.ids.back() = id;
-        changed(); again();
+    void back() {
+        if (naming) endName();
+        if (inside == I_ADD && who >= 0) { goIn(I_FOLDER, who); return; }
+        inside = I_NONE; find.clear(); picks.clear(); build(); redraw();
+    }
+    void finish() { picks.clear(); again(); }
+    void keep() { said.clear(); ::keep(); }       // the Undo beside an older message would take back something else
+    void tell(const wstr& t) { said = t; saidAt = GetTickCount64(); }
+    void undo() {
+        if (g_past.empty()) return;
+        const StartPast p = g_past.back();
+        g_past.pop_back();
+        g_tabs = p.tabs; g_tab = p.tab; g_hidden = p.hidden; g_moved = p.moved; g_ownHome = p.own;
+        inside = I_NONE; picking = false; said.clear(); find.clear();
+        saveStart(); finish();
+    }
+    std::vector<Cell> load(const Cell& c) const { return picked(c) ? chosen() : std::vector<Cell>{ c }; }
+    static std::vector<wstr> idsOf(const std::vector<Cell>& v) {  // of a folder all that is in it
+        std::vector<wstr> o;
+        for (auto& c : v) if (c.prog >= 0) o.push_back(g_progs[c.prog].id); else for (auto& id : page()[c.entry].ids) o.push_back(id);
+        return o;
+    }
+    static wstr title(const std::vector<Cell>& v) { return v.size() == 1 ? L"\"" + (v[0].prog < 0 ? page()[v[0].entry].name : g_progs[v[0].prog].name) + L"\"" : std::to_wstring(v.size()) + L" items"; }
+    void hold() { if (inside == I_FOLDER) page()[who].ids.push_back(L"\x3"); }  // the open folder keeps its place while others come and go
+    void letGo() {
+        if (inside != I_FOLDER) return;
+        auto& l = page();
+        for (int i = 0; i < (int)l.size(); i++) {
+            const auto m = std::find(l[i].ids.begin(), l[i].ids.end(), L"\x3");
+            if (m == l[i].ids.end()) continue;
+            l[i].ids.erase(m);
+            who = i;
+            if (l[i].ids.empty()) { l.erase(l.begin() + i); inside = I_NONE; }
+            return;
+        }
+        inside = I_NONE;
+    }
+    void cut(const std::vector<Cell>& v) {         // off this page or out of this folder; a folder goes with all that is in it
+        std::vector<int> at;
+        for (auto& c : v) if (c.entry >= 0) at.push_back(c.entry);
+        std::sort(at.begin(), at.end());
+        auto& l = page();
+        if (inside != I_FOLDER) { for (size_t i = at.size(); i--;) if (at[i] < (int)l.size()) l.erase(l.begin() + at[i]); return; }
+        auto& ids = l[who].ids;
+        for (size_t i = at.size(); i--;) if (at[i] < (int)ids.size()) ids.erase(ids.begin() + at[i]);
+        if (ids.empty()) { l.erase(l.begin() + who); inside = I_NONE; }
+    }
+    int intoFolder(std::vector<wstr> ids, int entry, int at = -1) {  // entry -1 = a new one, at this place; says where the folder is afterwards
+        auto& l = page();
+        if (entry < 0) {
+            entry = at < 0 ? (int)l.size() : at;
+            l.insert(l.begin() + entry, { ids.empty() ? L"New Folder" : suggest(ids[0]), {}, true });
+            if (inside == I_FOLDER && who >= entry) who++;
+        }
+        std::vector<wstr> add;
+        for (auto& id : ids) if (std::find(l[entry].ids.begin(), l[entry].ids.end(), id) == l[entry].ids.end() && std::find(add.begin(), add.end(), id) == add.end()) add.push_back(id);
+        hold();
+        l[entry].ids.push_back(L"\x1");            // keeps it alive while the apps leave their old places
+        for (auto& id : add) takeOut(l, id, true, true);
+        letGo();
+        for (int i = 0; i < (int)l.size(); i++) {
+            const auto m = std::find(l[i].ids.begin(), l[i].ids.end(), L"\x1");
+            if (m == l[i].ids.end()) continue;
+            l[i].ids.erase(m);
+            l[i].ids.insert(l[i].ids.end(), add.begin(), add.end());
+            return i;
+        }
+        return 0;
+    }
+    void toTab(const std::vector<Cell>& v, int t) {  // moves from a page, adds from anywhere else
+        std::vector<Entry> e;
+        for (auto& c : v) if (c.prog < 0) e.push_back(page()[c.entry]); else e.push_back({ L"", { g_progs[c.prog].id }, false });
+        if (onPage()) cut(v);
+        auto& l = g_tabs[t].list;
+        for (auto& o : e) if (o.folder || !loose(l, o.ids[0])) l.push_back(o);
+        if (g_tabs[t].kind == V_HOME) g_ownHome = true;
+        if (onPage()) changed(); else saveStart();
+    }
+    void byName() {                                // folders first
+        auto less = [](const wstr& a, const wstr& b) { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a.c_str(), -1, b.c_str(), -1, 0, 0, 0) == CSTR_LESS_THAN; };
+        auto nameOf = [](const wstr& id) { const int i = progOf(id); return i < 0 ? id : g_progs[i].name; };
+        keep();
+        if (inside == I_FOLDER) std::stable_sort(page()[who].ids.begin(), page()[who].ids.end(), [&](const wstr& a, const wstr& b) { return less(nameOf(a), nameOf(b)); });
+        else std::stable_sort(page().begin(), page().end(), [&](const Entry& a, const Entry& b) { return a.folder != b.folder ? a.folder : less(a.folder ? a.name : nameOf(a.ids[0]), b.folder ? b.name : nameOf(b.ids[0])); });
+        changed(); finish();
+    }
+    void newTab() { if (g_tabs.size() >= TABS_MAX) return; keep(); g_tabs.push_back({ V_OWN, L"New Tab", {} }); picking = false; goTab((int)g_tabs.size() - 1, true); }
+    void killFolder(int e) {                       // with everything in it
+        keep();
+        tell(L"Removed \"" + page()[e].name + L"\"");
+        page().erase(page().begin() + e);
+        inside = I_NONE;
+        changed(); finish();
+    }
+    // What the menus and the buttons below do with one or many.
+    enum { X_OPEN = 1, X_ADMIN, X_DOCK, X_DESK, X_PLACE, X_HOME, X_HIDE, X_NEW, X_OUTOF, X_GONE, X_SELECT, X_NAME, X_FREE, X_KILL, X_ADD, X_SORT, X_ALL, X_UNDO, X_LEFT, X_RIGHT, X_NEWTAB, X_SHOWALL, X_SHOWCATS, X_CATS = 100, X_FOLDERS = 200, X_TABS = 400 };
+    std::vector<MenuItem> folderItems(const wstr& one) const {  // one = an app: where it is already has a tick
+        std::vector<MenuItem> m = { { X_NEW, L"New Folder" } };
+        bool line = false, in = inside == I_FOLDER;
+        const auto& l = page();
+        for (int e = 0; e < (int)l.size() && e < 100; e++) if (l[e].folder) {
+            const bool has = !one.empty() && std::find(l[e].ids.begin(), l[e].ids.end(), one) != l[e].ids.end();
+            in |= has;
+            if (!line) { m.push_back({}); line = true; }
+            m.push_back({ X_FOLDERS + e, l[e].name, L"", false, has });
+        }
+        if (in) { m.push_back({}); m.push_back({ X_OUTOF, L"Take Out of Folder" }); }
+        return m;
+    }
+    std::vector<MenuItem> tabItems() const {
+        std::vector<MenuItem> m;
+        for (int t = 0; t < (int)g_tabs.size(); t++) if (isPage(t) && !(t == g_tab && inside == I_NONE && find.empty())) m.push_back({ X_TABS + t, g_tabs[t].name });
+        if (!m.empty()) m.push_back({});
+        m.push_back({ X_NEWTAB, L"New Tab", L"", g_tabs.size() >= TABS_MAX });
+        return m;
+    }
+    static std::vector<MenuItem> catItems(int now) { std::vector<MenuItem> m; for (int k = 0; k < K_COUNT; k++) m.push_back({ X_CATS + k, CATS[k], L"", false, k == now }); return m; }
+    void apply(int c, const std::vector<Cell>& v) {
+        if (v.empty()) return;
+        const auto ids = idsOf(v);
+        if (c >= X_TABS && c < X_TABS + (int)g_tabs.size()) { keep(); toTab(v, c - X_TABS); finish(); }
+        else if (c >= X_FOLDERS && c < X_FOLDERS + (int)page().size()) { if (page()[c - X_FOLDERS].folder) { keep(); intoFolder(ids, c - X_FOLDERS); changed(); finish(); } }
+        else if (c >= X_CATS && c < X_CATS + K_COUNT) toCategory(ids, c - X_CATS);
+        else if (c == X_NEW) {
+            int at = -1;
+            if (onPage() && inside == I_NONE) for (auto& o : v) if (at < 0 || o.entry < at) at = o.entry;  // where the first of them was
+            keep();
+            const int e = intoFolder(ids, -1, at);
+            changed(); g_tab = pageTab(); picking = false;
+            goIn(I_FOLDER, e, true);
+        }
+        else if (c == X_NEWTAB && g_tabs.size() < TABS_MAX) { keep(); g_tabs.push_back({ V_OWN, L"New Tab", {} }); toTab(v, (int)g_tabs.size() - 1); picking = false; goTab((int)g_tabs.size() - 1, true); }
+        else if (c == X_OUTOF) {
+            keep();
+            if (inside == I_FOLDER) toTab(v, pageTab());
+            else for (auto& id : ids) { takeOut(page(), id, false, true); if (!loose(page(), id)) page().push_back({ L"", { id }, false }); }
+            changed(); finish();
+        }
+        else if (c == X_GONE) {
+            keep(); tell(L"Removed " + title(v));
+            if (onPage()) cut(v); else for (auto& id : ids) takeOut(page(), id, true, false);
+            changed(); finish();
+        }
+        else if (c == X_HIDE) {
+            const bool show = inside == I_HIDDEN || (ids.size() == 1 && isHidden(ids[0]));
+            keep();
+            if (!show) tell(L"Hid " + title(v));
+            hold();
+            for (auto& id : ids) {
+                g_hidden.erase(std::remove(g_hidden.begin(), g_hidden.end(), id), g_hidden.end());
+                if (!show) { g_hidden.push_back(id); for (auto& t : g_tabs) takeOut(t.list, id, true, true); }
+            }
+            letGo();
+            saveStart(); firstHome();
+            if (g_hidden.empty() && inside == I_HIDDEN) inside = I_NONE;
+            finish();
+        }
+    }
+    void addChosen() {                             // the end of I_ADD
+        const auto ids = idsOf(chosen());
+        const int f = who;
+        inside = I_NONE;
+        if (!ids.empty()) {
+            keep();
+            if (f >= 0 && f < (int)page().size() && page()[f].folder) who = intoFolder(ids, f);
+            else for (auto& id : ids) if (!loose(page(), id)) page().push_back({ L"", { id }, false });
+            changed();
+        }
+        if (f >= 0) goIn(I_FOLDER, who); else { find.clear(); finish(); }
+    }
+    bool reorder(float x) {                        // a tab is dragged along the others
+        const int n = (int)g_tabs.size(), to = max(0, min(n - 1, (int)floorf((x - 19) / tabW())));
+        if (held.arg >= n || to == held.arg) return false;
+        const StartTab t = g_tabs[held.arg];
+        g_tabs.erase(g_tabs.begin() + held.arg);
+        g_tabs.insert(g_tabs.begin() + to, t);
+        if (g_tab == held.arg) g_tab = to; else if (held.arg < g_tab && to >= g_tab) g_tab--; else if (held.arg > g_tab && to <= g_tab) g_tab++;
+        held.arg = hot.arg = to;
+        return true;
+    }
+    void edge(float y) { if (y >= LIST && y < LIST + 26) scroll -= 14; else if (y > h - 86 && y < h - 20) scroll += 14; scroll = max(0.f, min(tall, scroll)); }  // the list goes on
+    void frame(float x, float y, int how) {        // a frame around what is to be selected
+        if (!band) { band = true; bandX = x; bandY = y - LIST + scroll; picks0 = picks; }
+        if (how == 0) edge(y);
+        dx = x; dy = y;
+        const float cy = y - LIST + scroll, l = min(x, bandX), r = max(x, bandX), t = min(cy, bandY), b = max(cy, bandY), W = asList() ? lineW() : CW, H = asList() ? LINE : CH;
+        picks = picks0;
+        if (how < 2) for (size_t i = 0; i < cells.size() && i < spot.size(); i++) if (spot[i].x + W - 10 > l && spot[i].x + 10 < r && gridTop + spot[i].y + H - 10 > t && gridTop + spot[i].y + 10 < b) pick(cells[i], true);
+        if (how) band = false;
+        redraw();
     }
     void carry(float x, float y, int how) override {
         if (held.id == S_SIZE || held.id == S_EDGE) { sizing(x, y, how); return; }
+        if (held.id == S_TAB) { if (naming) endName(); if (reorder(x)) redraw(); if (how) saveStart(); return; }
+        if (!drag_ && (band || held.id == S_VOID || (held.id == S_APP && held.arg < (int)cells.size() && (inside == I_ADD || (picking && !picked(cells[held.arg])))))) { if (naming) endName(); frame(x, y, how); return; }
         if (how == 0 && !drag_) {
             if (held.id == S_APP && held.arg < (int)cells.size()) what = cells[held.arg];
             else if (held.id == S_TOP && held.arg < (int)top.size()) what = { top[held.arg], -1 };
             else if (held.id == S_BOX && held.arg / 1000 < K_COUNT && held.arg % 1000 < (int)box[held.arg / 1000].size()) what = { box[held.arg / 1000][held.arg % 1000], -1 };
             else return;
             if (naming) endName();
+            carried = load(what);
             drag_ = true;
         }
         if (!drag_) return;
         dx = x; dy = y;
-        join = gap = onCat = -1; onHome = onBack = false;
-        const bool list = y >= LIST && y < h - 60, plain = find.empty() && inside == I_NONE, home = plain && g_view == V_HOME, folder = find.empty() && inside == I_FOLDER;
-        if (y >= 58 && y < 100) { if (inside != I_NONE && find.empty()) onBack = folder && x < 60; else if (plain && x >= 19 && x < 131) onHome = !home && what.prog >= 0; }
+        if (how == 0) edge(y);
+        join = gap = onCat = onTab = -1; onBack = false;
+        const bool list = y >= LIST && y < h - 60, plain = find.empty() && inside == I_NONE, home = plain && isPage(g_tab), folder = find.empty() && inside == I_FOLDER;
+        if (y >= 58 && y < 100) { if (inside != I_NONE && find.empty()) onBack = folder && x < 60; else if (plain && x >= 19 && x < 19 + tabW() * g_tabs.size()) { const int t = (int)((x - 19) / tabW()); if (t != g_tab && isPage(t)) onTab = t; } }
         else if (list && (home || folder)) {
             const float gx = (x - 16) / CW, gy = (y - LIST + scroll - gridTop) / CH;
             const int n = (int)cells.size(), col = max(0, min(cols - 1, (int)floorf(gx))), i = max(0, (int)floorf(gy)) * cols + col;
             const float f = gx - col;
             if (i >= n) gap = n;
-            else if (home && what.prog >= 0 && cells[i].entry != what.entry && f > .24f && f < .76f) join = i;
+            else if (home && (what.prog >= 0 || carried.size() > 1) && !away(cells[i]) && f > .24f && f < .76f) join = i;
             else gap = i + (f > .5f);
-        } else if (list && plain && g_view == V_CATS) {
+        } else if (list && plain && view() == V_CATS) {
             int n = 0;
             for (int k = 0; k < K_COUNT; k++) if (!box[k].empty()) { const float bx = boxAt(n).x, t = LIST - scroll + boxAt(n).y; n++; if (x >= bx && x < bx + BOX && y >= t && y < t + BOX) onCat = k; }
         }
-        if (how) { drag_ = false; if (how == 1) drop(); join = gap = onCat = -1; onHome = onBack = false; if (wnd) redraw(); return; }
+        if (how) { drag_ = false; if (how == 1) drop(); carried.clear(); join = gap = onCat = onTab = -1; onBack = false; if (wnd) redraw(); return; }
         redraw();
     }
     void drop() {
-        const wstr id = what.prog >= 0 && what.prog < (int)g_progs.size() ? g_progs[what.prog].id : L"";
-        if (onHome && !onHomePage(id)) { g_home.push_back({ L"", { id }, false }); changed(); }
-        if (onCat >= 0) toCategory(id, onCat);
-        if (onBack) { takeOut(id, false, true); if (!onHomePage(id)) g_home.push_back({ L"", { id }, false }); changed(); inside = I_NONE; again(); }
+        const auto v = carried;
+        for (auto& c : v) if (c.prog >= (int)g_progs.size() || (c.prog < 0 && c.entry >= (int)page().size())) return;
+        const auto ids = idsOf(v);
+        if (v.empty()) return;
+        if (onTab >= 0) { keep(); toTab(v, onTab); finish(); return; }
+        if (onCat >= 0) { toCategory(ids, onCat); return; }
+        if (onBack) { keep(); toTab(v, pageTab()); inside = I_NONE; finish(); return; }
         if (join >= 0) {
-            const int e = cells[join].entry;
-            if (g_home[e].folder) toFolder(id, e);
-            else {
-                g_home[e] = { suggest(g_home[e].ids[0]), { g_home[e].ids[0], id }, true };
-                int at = e;
-                for (int i = (int)g_home.size(); i--;) if (!g_home[i].folder && g_home[i].ids[0] == id) { g_home.erase(g_home.begin() + i); if (i < at) at--; }
-                changed();
-                goIn(I_FOLDER, at, true);
-            }
+            int e = cells[join].entry;
+            auto& l = page();
+            keep();
+            if (l[e].folder) { intoFolder(ids, e); changed(); finish(); return; }
+            const wstr own = l[e].ids[0];
+            l[e] = { suggest(own), { own }, true };
+            e = intoFolder(ids, e);
+            changed(); picking = false;
+            goIn(I_FOLDER, e, true);
+            return;
         }
         if (gap >= 0) {  // another place in the row
-            auto move = [&](auto& v) {
-                int from = what.entry, to = gap < (int)cells.size() ? cells[gap].entry : (int)v.size();
-                if (from < 0 || from >= (int)v.size() || to == from || to == from + 1) return;
-                auto one = v[from];
-                v.erase(v.begin() + from);
-                v.insert(v.begin() + (to > from ? to - 1 : to), one);
+            auto move = [&](auto& o) {
+                int to = gap < (int)cells.size() ? cells[gap].entry : (int)o.size();
+                std::vector<int> from;
+                for (auto& c : v) if (c.entry >= 0 && c.entry < (int)o.size()) from.push_back(c.entry);
+                std::sort(from.begin(), from.end());
+                if (from.empty() || (from.size() == 1 && (to == from[0] || to == from[0] + 1))) return;
+                keep();
+                auto part = o;
+                part.clear();
+                for (int i : from) part.push_back(o[i]);
+                for (size_t i = from.size(); i--;) { o.erase(o.begin() + from[i]); if (from[i] < to) to--; }
+                o.insert(o.begin() + to, part.begin(), part.end());
                 changed();
             };
-            if (inside == I_FOLDER) move(g_home[who].ids); else move(g_home);
-            again();
+            if (inside == I_FOLDER) move(page()[who].ids); else move(page());
+            finish();
         }
     }
-    void toCategory(const wstr& id, int k) {
-        const int i = progOf(id);
-        g_moved.erase(std::remove_if(g_moved.begin(), g_moved.end(), [&](const std::pair<wstr, int>& m) { return m.first == id; }), g_moved.end());
-        if (i >= 0 && g_progs[i].cat != k) g_moved.push_back({ id, k });
-        saveStart(); again();
+    void toCategory(const std::vector<wstr>& ids, int k) {
+        keep();
+        for (auto& id : ids) {
+            const int i = progOf(id);
+            g_moved.erase(std::remove_if(g_moved.begin(), g_moved.end(), [&](const std::pair<wstr, int>& m) { return m.first == id; }), g_moved.end());
+            if (i >= 0 && g_progs[i].cat != k) g_moved.push_back({ id, k });
+        }
+        saveStart(); finish();
     }
 
     void run(int i, const wchar_t* verb = 0) { const wstr f = L"shell:AppsFolder\\" + g_progs[i].id; close(); deskOpen(f, verb); }
     bool menuGone() { if (!wnd) return true; if (GetForegroundWindow() == wnd) return false; close(); return true; }  // the user went elsewhere meanwhile
     void go(const Cell& c) { if (c.prog < 0) goIn(I_FOLDER, c.entry); else run(c.prog); }
+    void press(const Cell& c, int at) {            // a click or Enter on one
+        const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+        if (!selecting() && !ctrl && !shift) { go(c); return; }
+        if (shift && at >= 0 && last >= 0 && last < (int)cells.size()) for (int i = min(at, last); i <= max(at, last); i++) pick(cells[i], true);
+        else pick(c, !picked(c));
+        last = at;
+        redraw();
+    }
+    void plus() {
+        const bool all = tabOf(V_ALL) < 0, cats = tabOf(V_CATS) < 0, full = g_tabs.size() >= TABS_MAX;
+        if (!all && !cats && !full) { newTab(); return; }
+        std::vector<MenuItem> m = { { X_NEWTAB, full ? L"No room for more tabs" : L"New Tab", L"", full } };
+        if (all || cats) m.push_back({});
+        if (all) m.push_back({ X_SHOWALL, L"Show All Apps", L"", full });
+        if (cats) m.push_back({ X_SHOWCATS, L"Show Categories", L"", full });
+        POINT p;
+        GetCursorPos(&p);
+        const int c = glassMenu(m, p);
+        if (menuGone() || !c) return;
+        if (c == X_NEWTAB) newTab();
+        if (c == X_SHOWALL || c == X_SHOWCATS) { keep(); g_tabs.push_back({ c == X_SHOWALL ? V_ALL : V_CATS, c == X_SHOWALL ? L"All Apps" : L"Categories", {} }); goTab((int)g_tabs.size() - 1); }
+    }
+    void button(int b) {
+        if (b == B_ALL) { for (auto& c : cells) pick(c, true); redraw(); }
+        if (b == B_DONE) { if (inside == I_ADD) { back(); return; } picking = false; picks.clear(); redraw(); }
+        if (b == B_ADD) addChosen();
+        if (b == B_GONE) apply(X_GONE, chosen());
+        if (b == B_HIDE) apply(X_HIDE, chosen());
+        if (b != B_FOLDER && b != B_TAB) return;
+        POINT p;
+        GetCursorPos(&p);
+        const int c = glassMenu(b == B_FOLDER ? folderItems(L"") : tabItems(), { p.x, p.y - (int)(14 * S) }, MENU_ABOVE);
+        if (menuGone() || !c) return;
+        apply(c, chosen());
+    }
     void act(int id, int arg) override {
-        if (naming && id != S_NAME) endName();
-        if (id == S_APP && arg < (int)cells.size()) { go(cells[arg]); return; }
-        if (id == S_TOP && arg < (int)top.size()) run(top[arg]);
-        if (id == S_BOX && arg % 1000 < (int)box[arg / 1000].size()) run(box[arg / 1000][arg % 1000]);
+        if (naming && (id == S_NAME || (id == S_TAB && arg == nameTab))) return;  // into the text that is written
+        if (naming) endName();
+        if (id == S_APP && arg < (int)cells.size()) { press(cells[arg], arg); return; }
+        if (id == S_TOP && arg < (int)top.size()) { press({ top[arg], -1 }, -1); return; }
+        if (id == S_BOX && arg % 1000 < (int)box[arg / 1000].size()) { press({ box[arg / 1000][arg % 1000], -1 }, -1); return; }
+        if (id == S_VOID && !picks.empty() && inside != I_ADD) { picks.clear(); redraw(); }
+        if (id == S_PICK) { picking = !picking; picks.clear(); redraw(); }
+        if (id == S_ADD) goIn(I_ADD, inside == I_FOLDER ? who : -1);
+        if (id == S_UNDO) undo();
+        if (id == S_PLUS) plus();
+        if (id == S_BAR) { button(arg); return; }
         if (id == S_CAT) goIn(I_CAT, arg);
         if (id == S_HIDDEN) goIn(I_HIDDEN, 0);
-        if (id == S_TAB && arg != g_view) { g_view = arg; saveStart(); build(); redraw(); }
+        if (id == S_TAB && arg != g_tab && arg < (int)g_tabs.size()) goTab(arg);
         if (id == S_BACK) back();
-        if (id == S_NAME) goIn(I_FOLDER, who, true);
+        if (id == S_NAME) back();
         if (id == S_FILES) { close(); deskOpen(L"explorer.exe", 0); }
         if (id == S_SET) { close(); deskOpen(L"ms-settings:", 0); }
         if (id == S_FIND) files();
@@ -1998,73 +2435,151 @@ struct Start : Pane {
         if (naming) endName();
         POINT p;
         GetCursorPos(&p);
-        if (id == S_APP && arg < (int)cells.size() && cells[arg].prog < 0) { folderMenu(cells[arg].entry, p); return; }
-        const int i = id == S_APP && arg < (int)cells.size() ? cells[arg].prog : id == S_TOP && arg < (int)top.size() ? top[arg] : id == S_BOX && arg % 1000 < (int)box[arg / 1000].size() ? box[arg / 1000][arg % 1000] : -1;
-        if (i < 0) return;
+        if (inside == I_ADD) return;
+        if (id == S_TAB && arg < (int)g_tabs.size()) { tabMenu(arg, p); return; }
+        if (id == S_NAME && inside == I_FOLDER) { folderMenu(who, p); return; }
+        if (id == S_VOID) { emptyMenu(p); return; }
+        Cell o = { -1, -1 };
+        if (id == S_APP && arg < (int)cells.size()) o = cells[arg];
+        else if (id == S_TOP && arg < (int)top.size()) o.prog = top[arg];
+        else if (id == S_BOX && arg % 1000 < (int)box[arg / 1000].size()) o.prog = box[arg / 1000][arg % 1000];
+        else return;
+        if (picks.size() > 1 && picked(o)) { manyMenu(p); return; }
+        if (o.prog < 0) { folderMenu(o.entry, p); return; }
+        const int i = o.prog;
         const wstr aumid = g_progs[i].id, name = g_progs[i].name, file = L"shell:AppsFolder\\" + aumid;
-        const bool store = aumid.find(L'!') != wstr::npos, home = onHomePage(aumid), gone = isHidden(aumid);  // store apps cannot run as administrator
-        const int cat = catOf(g_progs[i]);
-        enum { X_OPEN = 1, X_ADMIN, X_DOCK, X_DESK, X_PLACE, X_HOME, X_HIDE, X_NEW, X_OUTOF, X_CATS = 100, X_FOLDERS = 200 };
+        const bool store = aumid.find(L'!') != wstr::npos, here = onPage() || loose(page(), aumid);  // store apps cannot run as administrator
         const wstr place = store ? L"" : deskTarget(file);
-        int in = -1;
-        std::vector<MenuItem> kinds, folders = { { X_NEW, L"New Folder" } };
-        for (int k = 0; k < K_COUNT; k++) kinds.push_back({ X_CATS + k, CATS[k], L"", false, k == cat });
-        bool line = false;
-        for (int e = 0; e < (int)g_home.size() && e < 40; e++) if (g_home[e].folder) {
-            const bool has = std::find(g_home[e].ids.begin(), g_home[e].ids.end(), aumid) != g_home[e].ids.end();
-            if (has) in = e;
-            if (!line) { folders.push_back({}); line = true; }
-            folders.push_back({ X_FOLDERS + e, g_home[e].name, L"", false, has });
-        }
-        if (in >= 0) { folders.push_back({}); folders.push_back({ X_OUTOF, L"Take Out of Folder" }); }
         std::vector<MenuItem> m = { { X_OPEN, L"Open" } };
         if (!store) m.push_back({ X_ADMIN, L"Run as Administrator" });
         if (!place.empty()) m.push_back({ X_PLACE, L"Open File Location" });
         m.push_back({});
-        m.push_back({ X_HOME, home ? L"Remove from Home" : L"Add to Home" });
-        m.push_back({ 0, L"Folder", L"", false, false, folders });
-        m.push_back({ 0, L"Category", L"", false, false, kinds });
-        m.push_back({ X_HIDE, gone ? L"Show in Start" : L"Hide from Start" });
+        m.push_back({ here ? X_GONE : X_HOME, here ? L"Remove from " + (inside == I_FOLDER ? L"\"" + page()[who].name + L"\"" : pageName()) : L"Add to " + pageName() });
+        m.push_back({ 0, L"Folder", L"", false, false, folderItems(aumid) });
+        m.push_back({ 0, onPage() ? L"Move to Tab" : L"Add to Tab", L"", false, false, tabItems() });
+        m.push_back({ 0, L"Category", L"", false, false, catItems(catOf(g_progs[i])) });
+        m.push_back({ X_HIDE, isHidden(aumid) ? L"Show in Start" : L"Hide from Start" });
+        m.push_back({ X_SELECT, L"Select" });
         m.push_back({}); m.push_back({ X_DOCK, L"Keep in Dock" }); m.push_back({ X_DESK, L"Add to Desktop" });
         const int c = glassMenu(m, p);
         if (menuGone() || !c) return;
-        if (c == X_OPEN || c == X_ADMIN) { close(); deskOpen(file, c == X_ADMIN ? L"runas" : 0); }
-        if (c == X_PLACE) { close(); deskReveal(place); }
-        if (c == X_DOCK) dockPinApp(file, name, aumid);
-        if (c == X_DESK) deskAddApp(file, name);
-        if (c == X_HOME) { if (home) takeOut(aumid, true, false); else g_home.push_back({ L"", { aumid }, false }); changed(); again(); }
-        if (c == X_HIDE) {
-            if (gone) g_hidden.erase(std::remove(g_hidden.begin(), g_hidden.end(), aumid), g_hidden.end());
-            else { g_hidden.push_back(aumid); takeOut(aumid, true, true); }
-            if (g_ownHome) saveStart(); else { saveStart(); firstHome(); }
-            if (g_hidden.empty() && inside == I_HIDDEN) inside = I_NONE;
-            again();
+        if (c == X_OPEN || c == X_ADMIN) { close(); deskOpen(file, c == X_ADMIN ? L"runas" : 0); return; }
+        if (c == X_PLACE) { close(); deskReveal(place); return; }
+        if (c == X_DOCK) { dockPinApp(file, name, aumid); return; }
+        if (c == X_DESK) { deskAddApp(file, name); return; }
+        o.prog = progOf(aumid);                    // the list may have changed while the menu was open
+        if (o.prog < 0) return;
+        if (o.entry >= 0) {
+            const auto& l = page();
+            if (inside == I_FOLDER ? who >= (int)l.size() || o.entry >= (int)l[who].ids.size() || l[who].ids[o.entry] != aumid : o.entry >= (int)l.size() || l[o.entry].folder || l[o.entry].ids[0] != aumid) return;
         }
-        if (c == X_NEW) toFolder(aumid, -1);
-        if (c == X_OUTOF) { takeOut(aumid, false, true); if (!onHomePage(aumid)) g_home.push_back({ L"", { aumid }, false }); changed(); again(); }
-        if (c >= X_FOLDERS && c - X_FOLDERS < (int)g_home.size()) toFolder(aumid, c - X_FOLDERS);
-        else if (c >= X_CATS && c < X_CATS + K_COUNT) toCategory(aumid, c - X_CATS);
+        if (c == X_SELECT) { pick(o, true); redraw(); return; }
+        if (c == X_HOME) { keep(); toTab({ o }, pageTab()); finish(); return; }
+        apply(c, { o });
+    }
+    void manyMenu(POINT p) {
+        std::vector<MenuItem> m;
+        if (inside != I_HIDDEN) { m.push_back({ 0, L"Folder", L"", false, false, folderItems(L"") }); m.push_back({ 0, onPage() ? L"Move to Tab" : L"Add to Tab", L"", false, false, tabItems() }); }
+        m.push_back({ 0, L"Category", L"", false, false, catItems(-1) });
+        m.push_back({});
+        if (onPage()) m.push_back({ X_GONE, L"Remove " + std::to_wstring(picks.size()) + L" Items", L"Del" });
+        m.push_back({ X_HIDE, inside == I_HIDDEN ? L"Show in Start" : L"Hide from Start" });
+        const int c = glassMenu(m, p);
+        if (menuGone() || !c) return;
+        apply(c, chosen());
     }
     void folderMenu(int e, POINT p) {
-        enum { X_OPEN = 1, X_NAME, X_FREE };
-        const int c = glassMenu({ { X_OPEN, L"Open" }, { X_NAME, L"Rename" }, {}, { X_FREE, L"Remove Folder, Keep Apps" } }, p);
-        if (menuGone() || !c || e >= (int)g_home.size() || !g_home[e].folder) return;
+        const wstr was = page()[e].name;
+        const bool open = inside == I_FOLDER;
+        std::vector<MenuItem> m, tabs;
+        for (auto& t : tabItems()) if (t.id != X_TABS + pageTab()) tabs.push_back(t);
+        if (!open) m.push_back({ X_OPEN, L"Open" });
+        m.push_back({ X_NAME, L"Rename" });
+        m.push_back({ X_ADD, L"Add Apps" });
+        if (open) m.push_back({ X_SORT, L"Sort by Name" });
+        else { m.push_back({ X_SELECT, L"Select" }); m.push_back({ 0, L"Move to Tab", L"", false, false, tabs }); }
+        m.push_back({});
+        m.push_back({ X_FREE, L"Remove Folder, Keep Apps" });
+        m.push_back({ X_KILL, L"Remove Folder and Its Apps" });
+        const int c = glassMenu(m, p);
+        if (menuGone() || !c || e >= (int)page().size() || !page()[e].folder || page()[e].name != was) return;
         if (c == X_OPEN || c == X_NAME) goIn(I_FOLDER, e, c == X_NAME);
+        if (c == X_ADD) goIn(I_ADD, e);
+        if (c == X_SORT) byName();
+        if (c == X_SELECT) { pick({ -1, e }, true); redraw(); }
+        if (c >= X_TABS || c == X_NEWTAB) apply(c, { { -1, e } });
+        if (c == X_KILL) killFolder(e);
         if (c == X_FREE) {
-            const Entry f = g_home[e];
-            g_home.erase(g_home.begin() + e);
+            keep();
+            const Entry f = page()[e];
+            page().erase(page().begin() + e);
             int at = e;
-            for (auto& id : f.ids) if (!onHomePage(id)) g_home.insert(g_home.begin() + at++, { L"", { id }, false });
-            changed(); again();
+            for (auto& id : f.ids) if (!loose(page(), id)) page().insert(page().begin() + at++, { L"", { id }, false });
+            inside = I_NONE;
+            changed(); finish();
         }
+    }
+    void tabMenu(int t, POINT p) {
+        const int n = (int)g_tabs.size(), kind = g_tabs[t].kind;
+        std::vector<MenuItem> m = { { X_NAME, L"Rename" } };
+        if (isPage(t)) m.push_back({ X_ADD, L"Add Apps" });
+        m.push_back({ X_LEFT, L"Move Left", L"", t == 0 }); m.push_back({ X_RIGHT, L"Move Right", L"", t == n - 1 });
+        m.push_back({}); m.push_back({ X_NEWTAB, L"New Tab", L"", n >= TABS_MAX });
+        if (kind != V_HOME) m.push_back({ X_KILL, kind == V_OWN ? L"Remove Tab and Its Content" : L"Hide Tab" });
+        const int c = glassMenu(m, p);
+        if (menuGone() || !c || t >= (int)g_tabs.size()) return;
+        if (c == X_NAME) goTab(t, true);
+        if (c == X_ADD) { goTab(t); goIn(I_ADD, -1); }
+        if (c == X_NEWTAB) newTab();
+        if (c == X_LEFT || c == X_RIGHT) {
+            const int o = t + (c == X_LEFT ? -1 : 1);
+            keep();
+            std::swap(g_tabs[t], g_tabs[o]);
+            if (g_tab == t) g_tab = o; else if (g_tab == o) g_tab = t;
+            saveStart(); redraw();
+        }
+        if (c == X_KILL) {
+            keep();
+            tell((kind == V_OWN ? L"Removed \"" : L"Hid \"") + g_tabs[t].name + L"\"");
+            g_tabs.erase(g_tabs.begin() + t);
+            goTab(t < g_tab ? g_tab - 1 : t == g_tab ? max(0, t - 1) : g_tab);
+        }
+    }
+    void emptyMenu(POINT p) {                      // beside the apps
+        std::vector<MenuItem> m;
+        if (onPage()) {
+            m.push_back({ X_ADD, L"Add Apps" });
+            if (inside == I_NONE) m.push_back({ X_NEW, L"New Folder" });
+            m.push_back({ X_SORT, L"Sort by Name", L"", cells.size() < 2 });
+            m.push_back({});
+        }
+        if (!cells.empty()) m.push_back({ X_ALL, L"Select All", L"Ctrl+A" });
+        m.push_back({ X_UNDO, L"Undo", L"Ctrl+Z", g_past.empty() });
+        const int c = glassMenu(m, p);
+        if (menuGone() || !c) return;
+        if (c == X_ADD) goIn(I_ADD, inside == I_FOLDER ? who : -1);
+        if (c == X_NEW) { keep(); const int e = intoFolder({}, -1); changed(); picking = false; goIn(I_FOLDER, e, true); }
+        if (c == X_SORT) byName();
+        if (c == X_ALL) button(B_ALL);
+        if (c == X_UNDO) undo();
     }
     void wheel(int d) override { scroll = max(0.f, min(tall, scroll - d * .6f)); redraw(); }
     bool key(WPARAM k) override {
         if (naming) { if (k == VK_RETURN || k == VK_ESCAPE) { endName(); redraw(); return true; } return false; }
+        if (GetKeyState(VK_CONTROL) < 0 && k == 'A') { button(B_ALL); return true; }
+        if (GetKeyState(VK_CONTROL) < 0 && k == 'Z') { undo(); return true; }
+        if (k == VK_DELETE && !picks.empty() && onPage()) { apply(X_GONE, chosen()); return true; }
+        if (k == VK_F2 && onPage()) {
+            if (inside == I_FOLDER) { goIn(I_FOLDER, who, true); return true; }
+            const auto v = chosen();
+            if (v.size() == 1 && v[0].prog < 0) goIn(I_FOLDER, v[0].entry, true);
+            return true;
+        }
+        if (k == VK_ESCAPE && selecting() && inside != I_ADD) { button(B_DONE); return true; }
         if (k == VK_ESCAPE && !find.empty()) { find.clear(); build(); redraw(); return true; }
         if (inside != I_NONE && find.empty() && (k == VK_ESCAPE || k == VK_BACK)) { back(); eat = k == VK_BACK; return true; }
-        if (k == VK_TAB && find.empty() && inside == I_NONE) { act(S_TAB, (g_view + (GetKeyState(VK_SHIFT) < 0 ? 2 : 1)) % 3); return true; }
-        if (k == VK_RETURN) { if (sel >= 0 && sel < (int)cells.size()) go(cells[sel]); else if (!find.empty()) files(); return true; }
+        if (k == VK_TAB && find.empty() && inside == I_NONE) { { const int n = (int)g_tabs.size(); act(S_TAB, (g_tab + (GetKeyState(VK_SHIFT) < 0 ? n - 1 : 1)) % n); } return true; }
+        if (k == VK_RETURN) { if (sel >= 0 && sel < (int)cells.size()) press(cells[sel], sel); else if (!find.empty()) files(); return true; }
         if ((k != VK_RIGHT && k != VK_LEFT && k != VK_DOWN && k != VK_UP) || cells.empty()) return false;
         place();
         if (sel < 0 || sel >= (int)cells.size()) sel = 0;
@@ -2089,7 +2604,7 @@ struct Start : Pane {
     void type(wchar_t c) override {
         if (naming) {
             if (c == 8) { if (fresh) name.clear(); else if (!name.empty()) name.pop_back(); }
-            else if (c >= 32 && c != 127 && (fresh || name.size() < 40)) { if (fresh) name.clear(); name += c; }
+            else if (c >= 32 && c != 127 && (fresh || name.size() < (nameTab >= 0 ? 24u : 40u))) { if (fresh) name.clear(); name += c; }
             else return;
             fresh = false; caret = true; redraw();
             return;
@@ -2098,11 +2613,11 @@ struct Start : Pane {
         if (c == 8) { if (find.empty()) return; find.pop_back(); }
         else if (c >= 32 && c != 127 && find.size() < 60 && (c != ' ' || !find.empty())) find += c;
         else return;
-        if (inside != I_NONE && !find.empty()) inside = I_NONE;
+        if (inside != I_ADD) { picks.clear(); if (!find.empty()) inside = I_NONE; }
         build(); redraw();
     }
     bool eat = false;  // the letter that belongs to a key that was used already
-    void tick() override { caret = !caret; if (!find.empty() || naming) redraw(); }
+    void tick() override { caret = !caret; const bool over = !said.empty() && !telling(); if (over) said.clear(); if (!find.empty() || naming || over) redraw(); }
 };
 static Start g_start;
 
@@ -2132,7 +2647,8 @@ static LRESULT CALLBACK msgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             for (auto& o : g_progs) { o.icon.release(); o.mini.release(); o.small28.release(); }
             g_progs = *v;
             firstHome();
-            g_start.drag_ = false;
+            if (!g_ownHome) g_start.picks.clear();
+            g_start.drag_ = false; g_start.carried.clear();
             g_start.again();
         }
         delete v;

@@ -219,7 +219,7 @@ void deskReveal(const wstr& path) {
 }
 
 // ================================================================ icons, on a background thread that ends when the list is empty
-struct IconJob { HWND to; int id, size; wstr file; };
+struct IconJob { HWND to; int id, size; wstr file; int tries = 0; };
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static std::vector<IconJob> g_jobs;
 static bool g_working;
@@ -245,15 +245,24 @@ static void enlarge(const Surf& p, Surf& out, int n) {
         out.p[(size_t)y * n + x] = o;
     }
 }
-static bool loadIcon(const IconJob& j, Surf& out) {
+static bool draw(IShellItemImageFactory* f, int size, Surf& out);
+static bool picture(const wstr& file, int size, Surf& out) {
     static const GUID IID_Factory = { 0xbcc18b79, 0xba16, 0x442f, { 0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b } };  // IShellItemImageFactory
     auto parse = SYS("shell32.dll", SHCreateItemFromParsingName);
     IShellItemImageFactory* f = 0;
-    if (!parse || FAILED(parse(j.file.c_str(), 0, IID_Factory, (void**)&f)) || !f) return false;
-    HBITMAP b = 0;
-    SIZE z = { j.size, j.size };
-    HRESULT hr = f->GetImage(z, (SIIGBF)(SIIGBF_ICONONLY | 0x100 /*SIIGBF_SCALEUP: no small icon in a frame*/), &b);
+    if (!parse || FAILED(parse(file.c_str(), 0, IID_Factory, (void**)&f)) || !f) return false;
+    const bool ok = draw(f, size, out);
     f->Release();
+    if (ok && framed(out)) {
+        Surf p;
+        if (picture(file, 48, p)) { out.release(); enlarge(p, out, size); p.release(); }
+    }
+    return ok && out.p;
+}
+static bool draw(IShellItemImageFactory* f, int size, Surf& out) {
+    HBITMAP b = 0;
+    SIZE z = { size, size };
+    HRESULT hr = f->GetImage(z, (SIIGBF)(SIIGBF_ICONONLY | 0x100 /*SIIGBF_SCALEUP: no small icon in a frame*/), &b);
     if (FAILED(hr) || !b) return false;
     BITMAP m = {};
     GetObjectW(b, sizeof m, &m);
@@ -272,17 +281,42 @@ static bool loadIcon(const IconJob& j, Surf& out) {
         if (!seen) c |= 0xFF000000;
         else if (straight) { uint32_t a = c >> 24; c = (a << 24) | (((c >> 16) & 255) * a / 255) << 16 | (((c >> 8) & 255) * a / 255) << 8 | ((c & 255) * a / 255); }
     }
-    out.alloc(0, 0, j.size, j.size);
+    out.alloc(0, 0, size, size);
     if (!out.p) return false;
-    const int ox = (j.size - w) / 2, oy = (j.size - h) / 2;
-    for (int y = max(0, oy); y < min(j.size, oy + h); y++) for (int x = max(0, ox); x < min(j.size, ox + w); x++) out.p[(size_t)y * out.w + x] = px[(size_t)(y - oy) * w + x - ox];
-    if (framed(out)) {
-        IconJob k = j;
-        Surf p;
-        k.size = 48;
-        if (loadIcon(k, p)) { out.release(); enlarge(p, out, j.size); p.release(); }
+    const int ox = (size - w) / 2, oy = (size - h) / 2;
+    for (int y = max(0, oy); y < min(size, oy + h); y++) for (int x = max(0, ox); x < min(size, ox + w); x++) out.p[(size_t)y * out.w + x] = px[(size_t)(y - oy) * w + x - ox];
+    return true;
+}
+// The white sheet or empty window Windows shows when it finds no icon, for instance because the icon file of a shortcut is gone.
+static bool blank(const Surf& p) {
+    static const GUID IID_Factory = { 0xbcc18b79, 0xba16, 0x442f, { 0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b } };
+    typedef PIDLIST_ABSOLUTE(WINAPI* Simple)(PCWSTR);
+    static const Simple simple = (Simple)GetProcAddress(GetModuleHandleW(L"shell32.dll"), "SHSimpleIDListFromPath");
+    auto item = SYS("shell32.dll", SHCreateItemFromIDList);
+    bool same = false;
+    if (simple && item) for (const wchar_t* n : { L"C:\\none.exe", L"C:\\none.no-such-type" }) {  // these files need not exist
+        PIDLIST_ABSOLUTE id = simple(n);
+        IShellItemImageFactory* f = 0;
+        Surf q;
+        if (id && SUCCEEDED(item(id, IID_Factory, (void**)&f)) && f) {
+            if (draw(f, p.w, q)) same |= q.w == p.w && q.h == p.h && !memcmp(q.p, p.p, (size_t)p.w * p.h * 4);
+            f->Release();
+        }
+        q.release();
+        if (id) SYS("ole32.dll", CoTaskMemFree)(id);
     }
-    return out.p != 0;
+    return same;
+}
+enum { ICON_FAILED, ICON_OK, ICON_NONE };
+static int loadIcon(const IconJob& j, Surf& out) {
+    if (!picture(j.file, j.size, out)) return ICON_FAILED;
+    const bool app = !j.file.compare(0, 6, L"shell:");
+    if ((!app && !isLink(j.file)) || !blank(out)) return ICON_OK;
+    const wstr to = deskTarget(j.file);  // the program itself may still have one
+    Surf p;
+    if (!to.empty() && picture(to, j.size, p) && !blank(p)) { out.release(); out = p; return ICON_OK; }
+    p.release();
+    return app ? ICON_NONE : ICON_OK;  // an app without any icon gets its first letter
 }
 
 static DWORD WINAPI iconThread(void*) {
@@ -294,7 +328,15 @@ static DWORD WINAPI iconThread(void*) {
         g_jobs.erase(g_jobs.begin());
         ReleaseSRWLockExclusive(&g_lock);
         DeskIcon* r = new DeskIcon{ j.id, j.size, Surf() };
-        if (!loadIcon(j, r->img) || !PostMessageW(j.to, WM_APP_ICON, 0, (LPARAM)r)) { r->img.release(); delete r; }
+        const int got = loadIcon(j, r->img);
+        if (got != ICON_OK || !PostMessageW(j.to, WM_APP_ICON, 0, (LPARAM)r)) { r->img.release(); delete r; }
+        if (got == ICON_FAILED && ++j.tries < 4) {  // Windows can be busy, above all right after it started: again, after the others
+            AcquireSRWLockExclusive(&g_lock);
+            const bool last = g_jobs.empty();
+            g_jobs.push_back(j);
+            ReleaseSRWLockExclusive(&g_lock);
+            if (last) Sleep(500 * j.tries);
+        }
     }
     SYS("ole32.dll", CoUninitialize)();
     return 0;

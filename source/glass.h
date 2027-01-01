@@ -9,7 +9,31 @@ void glassSheet(Surf& s, const Surf& back, float x, float y, float w, float h, f
 void glassPic(Surf& s, const Surf& pic, int x, int y);  // a tray icon, device pixels. A plain dark one turns light
 void glassEdge(Surf& pic, float most = .7f);  // gives a dark picture a bright edge, or it would get lost on the glass
 void glassDrop(Surf& s, float x, float y, float w, float h, float r, float lit);  // a small piece of clear glass: a button, or what the mouse is on
-void glassSmoke(Surf& s, float x, float y, float w, float h, float r, float a);  // dark and see-through, for things that stand over a moving picture; a = how much it hides
+// The same drop as a lens over a picture: what is under it bends along the edge, and a bright background gets a little darker, so that it can be seen on white too.
+// bend 0..1 = how much it bends, a = how much of the lens is there.
+void glassLens(Surf& s, float x, float y, float w, float h, float r, float lit, float bend, float a);
+// The drop under the mouse. Every edge hangs on its own spring and the one in front pulls harder: on its way to the next thing it stretches like a liquid.
+struct Glide {
+    float r = 12, a = 0;               // a = how visible it is
+    bool on = false, down = false;     // down = it is pressed
+    void aim(float x, float y, float w, float h, float round, int key, bool tight = false);  // where it belongs. The same key and size: that thing has moved, and the drop goes along at once. tight = also when its size changes
+    void off() { on = false; }
+    void put();                        // there at once
+    bool step(float ms);               // true = it still moves
+    bool moving() const;
+    bool box(float& x, float& y, float& w, float& h) const;  // as it is now; false = nothing to see
+private:
+    float to[4] = {}, e[4] = {}, v[4] = {}, p = 0;  // left, top, right, bottom
+    int key = 0;
+};
+// A label of glass with a whole name, for a name that was cut off.
+struct Tip { wstr t; float x = 0, y = 0, w = 0, h = 0; };
+Tip glassTipAt(const wstr& t, float cx, float top, float minW, float minH, float left, float topMost, float right, float bottom);  // within these limits
+void glassTip(Surf& s, const Tip& t, float a);
+void glassTone(int blur, int dark);           // percent, what the user chose for the glass with something moving behind it
+float glassDark(float more = 0);              // how much such glass hides, for glassSmoke()
+float glassInk();                             // Surf::shade for text on it: the clearer the glass, the more it needs
+void glassSmoke(Surf& s, float x, float y, float w, float h, float r, float a, float edge = 1);  // dark and see-through, for things that stand over a moving picture; a = how much it hides, edge = how bright its rim is
 
 enum Ico { IC_WIFI, IC_BT, IC_SOUND, IC_MUTE, IC_SUN, IC_BATTERY, IC_SHOT, IC_GEAR, IC_POWER, IC_SEARCH, IC_LEFT, IC_RIGHT, IC_LOCK, IC_AWAKE, IC_FOLDER, IC_TASKS, IC_CHECK, IC_CLOCK, IC_TIMER, IC_STOPWATCH, IC_FOCUS, IC_ALARM, IC_BELL, IC_PIN, IC_CLOSE, IC_PREV, IC_NEXT, IC_PLAY, IC_PAUSE, IC_PLUS, IC_HIDE, IC_SLIDERS, IC_SHRINK, IC_LEAVE, IC_SIZE, IC_REFRESH };
 void glassIcon(Surf& s, int ico, float x, float y, float size, Col c);
@@ -18,6 +42,7 @@ static const float PANE_EDGE = 26;     // room around a pane for its shadow
 // A window of glass above everything else. It closes when the user goes elsewhere.
 enum { SL_NONE, SL_RIGHT, SL_UP, SL_CARRY };  // a slider from left to right, from the bottom up; SL_CARRY = it can be dragged elsewhere
 struct Zone { float x, y, w, h; int id, arg, slide; };
+struct Live;
 struct Pane {
     HWND wnd = 0;
     float w = 0, h = 0;
@@ -32,6 +57,12 @@ struct Pane {
     void close();
     void redraw();
     bool zone(float x, float y, float w, float h, int id, int arg = 0, int slide = 0);  // while painting; true = the mouse is on it
+    void lens(Surf&, float x, float y, float w, float h, float r);  // while painting: the drop of glass goes there. Only for what the mouse is on
+    void slide(Surf&, float x, float y, float w, float h, float r, Col c);  // while painting: the mark on the chosen one, it flows over when another is chosen
+    void tip(const wstr& t, float cx, float top, float minW, float minH);  // while painting: the whole name of what the mouse is on
+    Glide glow, pill;                  // the drop under the mouse; the mark on the chosen one of several
+    bool aimed = false;                // while painting: the drop has a place
+    Col tint = { 0, 0 };               // of the drop, a = 0: clear glass
     Col ink(float a = 1) const { return { 0xFFFFFF, a }; }
     Col plate(float a = 1) const { return { 0xFFFFFF, .12f * a }; }
     // what a pane does
@@ -57,7 +88,14 @@ private:
     ULONGLONG born = 0;
     bool closing = false, carrying = false;
     float downX = 0, downY = 0;
+    float cut[4] = {}; bool cutOn = false;  // the part of the pane the drop may be seen in
+    Tip name; bool named = false; float nameA = 0; ULONGLONG nameAt = 0;
+    ULONGLONG flowAt = 0;              // 0 = nothing moves
+    HBITMAP bmp2 = 0; HDC dc2 = 0; uint32_t* p2 = 0; float fromX = .5f, fromY = 1;  // while it opens: a smaller picture that grows out of this point
+    Live* live = 0; bool settled = false;  // what moves behind it, seen through the glass; 0 = a picture of it
     void present();
+    void flow();
+    void grown();
 };
 
 struct MenuItem {                      // id 0 without text = a line between groups
