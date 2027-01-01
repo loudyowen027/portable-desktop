@@ -1,76 +1,100 @@
-# Portable Desktop
+<div align="center">
 
-A small, clean full-screen clock for Windows with a timer, stopwatch, focus timer and alarm. It also holds shortcuts to your apps, files and folders, on more than one desktop. In full screen it can take the place of your Windows desktop, with a glass dock instead of the taskbar. It can show your Windows notifications as cards and control the music that is playing. It is a native C++ app in a single exe of about 1 MB, with nothing to install.
+# Portable Desktop Glass
 
-<a href="https://github.com/loudyowen027/portable-desktop/releases/latest/download/Portable.Desktop.exe"><img src="docs/download.png" width="440" alt="Download Portable Desktop for Windows"></a>
+**A glass desktop for Windows, in one small file.**
 
-Up to version 2 this app was called **Digital Clock**.
+It replaces your taskbar, Start and desktop with live glass ones while it runs,<br>and gives you the Windows ones back when you close it.
 
-![Clock with a wallpaper and notification cards](docs/notifications.png)
+<a href="https://github.com/loudyowen027/portable-desktop/releases/latest/download/Portable.Desktop.exe"><img src="docs/download.png" width="420" alt="Download Portable Desktop Glass for Windows"></a>
 
-## Features
+<sub>Free · 64-bit Windows 10 or 11 · <a href="https://github.com/loudyowen027/portable-desktop/releases">All versions</a></sub>
 
-- **Large clock** with optional seconds, date, and 12-hour or 24-hour format
-- **Shortcuts**: drag apps, files or folders into the window, or pick them from your Windows desktop in settings. Double-click to open, drag to arrange. Removing one never touches the original
-- **Several desktops**: up to nine, each with its own shortcuts, name, background and clock color
-- **Timer**: pick a time with the buttons or type it (`130` is 1:30)
-- **Stopwatch** with laps
-- **Focus timer**: work and break rounds with a longer break after every fourth round; you choose the lengths
-- **Alarm**: once, every day, or on weekdays, with snooze
-- **Your style**: any installed font, any color, adjustable size, and nine positions
-- **Backgrounds**: dark, light, or your own image with dim and blur
-- **Notification cards** in any corner, with adjustable duration and count. Click one to go to its app
-- **Media player** for whatever is playing (Spotify, a browser, most other players): cover, title, previous, play/pause, next and a time slider. It sits directly on the background, can be resized from 70 to 300 %, and can stay visible, hide by itself, or be turned off. It stays with the app that is playing, so a short video elsewhere does not replace your music. The same goes for a video in another tab of the same browser: the clock stays on the music while its tab still plays (in Firefox it sees which tab makes sound, in other browsers it goes by the window titles). For YouTube Music and YouTube in Firefox, previous, play/pause and next keep working meanwhile: they press the buttons in the page itself, without bringing the browser to the front. On other sites and in other browsers the buttons are unavailable until the browser reports the music again
-- **Audio visualizer** along the bottom of the window, as bars or a wave, with adjustable height
-- **Album art background**: the cover of the current song fills the whole window, with its own dim and blur
-- **Desktop mode**: in full screen the app takes the place of your Windows desktop. A glass dock at the bottom shows your pinned and open apps, together with your tray icons, and the Windows taskbar is hidden. The dock slides away when an app needs the space, so apps get the whole screen, and comes back when you move the mouse to the bottom edge. That is **Auto-hide**, one of three dock styles. With **Floating** the dock always stays in view as a rounded capsule, and with **Full Bar** as a sheet of glass across the whole screen, with the app shining through it. Floating has the size of the auto-hide dock and lies on top of your apps, which get the whole screen. With Full Bar, apps end above the dock, and it has its own size. A dock that stays in view stands on every screen that you turned on. It stays away while a game or video fills the screen. With more than one screen, only the screen of the app changes, unless you turn on others
-- **Start that you arrange yourself**: a home page with folders, a list of all apps from A to Z, categories, and tabs of your own (up to eight tabs in all). Drag apps to reorder them, onto each other to make a folder, or onto another tab. Select several at once to move, group or remove them together, and undo what you did not mean. Drag an edge or corner to make it larger or smaller
-- **Live glass**: Start, the panels, the menus and the floating or auto-hide dock show what moves behind them, such as a video. You set how much they blur and darken it
-- **Window previews**: rest the mouse on an app in the dock to see its open windows, and click the one you want
-- **Corner clock**: while the dock is away, a small glass clock stays in a corner of the screen. It grows into a banner when a notification arrives and then keeps a count of what you have not seen. It steps aside when the mouse comes near and stays away from full screen games and videos
-- **Several screens**: turn desktop mode on or off for each screen, on a small map in the settings or in the menu of the dock
-- **Its own glass panels**: Start with search, a control center (Wi-Fi, Bluetooth, volume, sound output, brightness, keep awake, settings, leaving full screen), and a calendar with your latest notifications
-- **A glass task manager**: processes grouped by app, with search, sorting, **End Task**, and graphs for CPU, memory, disk, network and GPU. Drag its edges to resize it, and set how see-through it is
-- **Desktop menu**: right-click for refresh, sorting, icon size, new folder, paste as shortcut, tools, desktops and wallpaper
-- **Start with Windows** (optional), straight into desktop mode
-- **Updates**: look for a newer version on GitHub from the settings, and install it with a click
-- **Full screen**, with the top bar and mouse pointer hidden when idle. Turn off **Desktop Mode in Full Screen** in settings for a plain full-screen clock
-- **Keeps the screen awake** while it is running (optional)
+</div>
 
-Timer, stopwatch, focus timer and alarm keep running while you look at the clock or another tool, and they are kept when you close and reopen the app. They can only ring **while the app is open** (minimized is fine) and the PC is not asleep. While one of them is running or set, the app keeps the PC from going to sleep by itself; the screen may still turn off.
+![The glass desktop with Start open](docs/desktop.jpg)
 
-## Screenshots
+## What it is
 
-**Desktop mode**, with the dock and the settings
+Portable Desktop Glass is a single exe of about 1.4 MB. Put it in any folder and open it: nothing to install. In full screen it takes the place of your Windows desktop, with a dock, Start, control center, calendar and task manager made of glass that shows what moves behind it. Your files and apps stay where they are.
 
-![Desktop mode](docs/desktop.png)
+You can also use it in a normal window, as a clock with a timer, stopwatch, focus timer and alarm.
 
-**Timer**
+## What you get
 
-![Timer](docs/timer.png)
+### A dock instead of the taskbar
 
-| Dark | Light |
+Your pinned apps, open apps and tray icons in one place. Rest the mouse on an app to see its windows. Choose the style you like, on one screen or on all of them:
+
+| Style | What it does |
 | --- | --- |
-| ![Dark theme](docs/dark.png) | ![Light theme](docs/light.png) |
+| **Auto-hide** | Slides away when an app needs the space, and comes back at the bottom edge of the screen |
+| **Floating** | A rounded capsule that always stays in view, on top of your apps |
+| **Full Bar** | A sheet of glass across the whole screen; apps end above it |
 
-**Settings panel**
+| Floating | Full Bar |
+| --- | --- |
+| ![Floating dock](docs/dock-floating.jpg) | ![Full bar dock](docs/dock-full-bar.jpg) |
 
-![Settings panel](docs/settings.png)
+### Start, the way you arrange it
 
-The names and messages in these screenshots are made-up samples.
+Folders, your own tabs, all apps from A to Z, and search. Drag apps to sort them or onto each other to make a folder, select several at once, and undo what you did not mean. It opens from the dock or with the `Windows` key.
+
+### Control center and task manager
+
+| Control center | Task manager |
+| --- | --- |
+| ![Control center](docs/control-center.jpg) | ![Task manager](docs/task-manager.jpg) |
+| Wi-Fi, Bluetooth, volume, sound output, brightness, music and keep awake | Processes by app, **End Task**, and graphs for CPU, memory, disk, network and GPU |
+
+### Desktops of your own
+
+- Up to **nine desktops**, each with its own shortcuts, name, background and clock color
+- **Shortcuts** to apps, files and folders: drag them in, arrange them, open them with a double-click. Removing one never touches the original
+- **Backgrounds**: dark, light, your own picture, or the cover of the song that is playing
+
+### Clock, music and notifications
+
+- **Large clock** in any installed font, color and size, with a **timer**, **stopwatch**, **focus timer** and **alarm**
+- **Media player** for Spotify, browsers and most other players, with an optional **visualizer**
+- **Notification cards** in the corner you choose. Click one to go to its app
+- **Corner clock** that stays in view while the dock is hidden, and grows into a banner when a notification arrives
+
+### Make the glass yours
+
+Set how much the glass blurs and darkens, the size of the dock, which screens to use, and whether it starts with Windows.
+
+![Settings](docs/settings.jpg)
+
+<sub>The names, the song and the networks in these pictures are made-up samples.</sub>
 
 ## Download and run
 
-1. Download **[Portable.Desktop.exe](https://github.com/loudyowen027/portable-desktop/releases/latest/download/Portable.Desktop.exe)**. Older versions are on the [Releases](https://github.com/loudyowen027/portable-desktop/releases) page.
+1. Download **[Portable.Desktop.exe](https://github.com/loudyowen027/portable-desktop/releases/latest/download/Portable.Desktop.exe)**.
 2. Put it in any folder and double-click it.
+3. Press `F11` for the glass desktop. To go back to Windows, open the control center in the dock and choose **Close Portable**.
 
-From version 3.7.0 on, the app can update itself: open the settings and click **Check for Updates**. Older versions do not have this button, so download the new exe by hand once.
+**Windows may show a SmartScreen warning** the first time, because the exe is not code-signed. Some antivirus programs check it for a moment first.
 
-Coming from Digital Clock 2? Your settings and wallpaper are taken over the first time you start Portable Desktop.
+**To update**, open the settings and choose **Check for Updates** (version 3.7.0 and later). Your settings stay as they are.
 
-The app requires 64-bit Windows 10 or 11. The exe is not code-signed, so Windows SmartScreen may show a warning the first time you open it.
+**Good to know:** timers and alarms only ring while the app is open (minimized is fine) and the PC is not asleep. While one is running or set, the app keeps the PC from going to sleep by itself.
 
 ## Controls
+
+The ones you need first:
+
+| Action | How |
+| --- | --- |
+| Turn the glass desktop on or off | `F11` |
+| Open Start | The first button in the dock, or the `Windows` key |
+| Show a hidden dock | Move the mouse to the bottom edge of the screen |
+| Change the dock style | Right-click an empty part of the dock, then **Dock Style** |
+| Open the settings | Control center, then **App Settings** |
+| Go back to Windows | Control center, then **Close Portable** |
+
+<details>
+<summary><b>All controls</b></summary>
 
 | Action | How |
 | --- | --- |
@@ -125,13 +149,20 @@ The app requires 64-bit Windows 10 or 11. The exe is not code-signed, so Windows
 
 If the top bar is hidden, move the mouse to bring it back.
 
+</details>
+
 ## Privacy
+
+Nothing about you or your PC is sent anywhere. The app only goes online when you click **Check for Updates** or **Update**. GitHub then sees your IP address, as with any download.
+
+<details>
+<summary><b>What the app reads, changes and stores</b></summary>
 
 - The app goes online for one thing only: when you click **Check for Updates**, it asks GitHub for the latest release, and when you click **Update**, it downloads that release. GitHub sees your IP address, as with any download; the app sends nothing about you or your PC. It never checks by itself. A download is only used when its SHA-256 checksum matches the one GitHub gives.
 - To show notification cards, it reads the Windows notification database and notification popups on your own PC. Turn off **Show Windows Notifications** in settings to stop this.
 - To show the media player, it asks Windows what is playing. Turn off **Show Player** and the visualizer, and use a background other than **Album Art**, to stop this. In desktop mode it always asks, for the player in the control center.
 - The visualizer listens to the sound this PC plays (not the microphone) while a song or video is playing. Nothing is recorded or stored. Set **Audio Visualizer** to **Off** to stop this.
-- Settings, your desktops, copies of the shortcut files you add and a copy of each wallpaper are stored in `%APPDATA%\PortableDesktop`. Other files and folders are not copied: the app only remembers where they are. The older `%APPDATA%\DigitalClock` folder is only read once, to take over your settings, and is left as it is.
+- Settings, your desktops, copies of the shortcut files you add and a copy of each wallpaper are stored in `%APPDATA%\PortableDesktop`. Other files and folders are not copied: the app only remembers where they are. If you used version 2, its settings folder is read once to take over your settings, and is left as it is.
 - Desktop mode looks at which windows are open, their titles and icons, to show them in the dock. Nothing of that is stored except the apps you pin.
 - Start reads the list of installed apps, and the control center reads and changes Wi-Fi, Bluetooth, volume and brightness through Windows. Windows only shows the Wi-Fi networks around you while its Location setting is on. If it is off, the Wi-Fi page has a **Show Available Networks** button that turns it on after Windows asks you to confirm. If you said no to location before, Windows only lets you change that yourself, and the button opens the right page. This also lets your other desktop apps use your location; you can turn it off again in Windows Settings. Networks of schools and companies that ask for a user name and a password (802.1X with PEAP) can be joined here too; give the server name if you have it, so that Windows only sends your password to the right server. Windows keeps the password, not this app. Networks that need a certificate or another kind of sign-in have to be added in Windows Settings first.
 - **New Folder** makes a real folder on your Windows desktop. Removing its shortcut here does not delete the folder.
@@ -140,6 +171,8 @@ If the top bar is hidden, move the mouse to bring it back.
 - To show the tray icons, desktop mode receives what apps tell the Windows tray and passes it on to Windows. Nothing of that is stored. Apps that do not put their icon back when Windows asks for it are missing until you restart them.
 - Desktop mode hides the Windows taskbar and puts it back when you leave or close the app. A second small process of the app waits in the background to put it back if the app is ended by force.
 - If the app crashes, it writes a technical `crash.txt` next to the exe.
+
+</details>
 
 ## Build from source
 
@@ -160,6 +193,8 @@ This creates `Portable Desktop.exe` in the main folder.
 | `source/glass.cpp` | The glass look and the menus |
 | `source/live.cpp` | The live glass behind the dock and the panels |
 | `source/panel.cpp` | Start, the control center, the calendar and the tray panel |
+| `source/tasks.cpp` | The task manager |
+| `source/light.cpp` | Brightness of built-in laptop screens |
 | `source/tray.cpp` | Receives the tray icons of other apps |
 | `source/tools.cpp` | Timer, stopwatch, focus timer, and alarm |
 | `source/draw.cpp` | Software renderer for shapes, text, blur, and images |
