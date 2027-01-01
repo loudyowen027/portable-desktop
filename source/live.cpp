@@ -144,6 +144,9 @@ struct Live {
     HWND wnd = 0;
     ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget* target = 0;
     IVisual *root = 0, *back = 0;
+    ICompositionVisualSurface* shot = 0;
+    std::vector<LiveTile> tiles;
+    bool flat = false;
     bool odd = false;
     float seen = 1;
 };
@@ -157,8 +160,8 @@ static LRESULT CALLBACK liveProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
-static void place(const Part& p, const LiveTile& t) {
-    const float f = p.steps ? (float)p.k / p.steps : 1, half = min(t.w, t.h) / 2, q = 1 - f, in = p.steps ? min(24 * S, half * .8f) * f : 0, pull = min(44 * S, half * .9f) * q * q;  // from this far inside its edge on
+static void place(const Part& p, const LiveTile& t, bool flat = false) {
+    const float f = p.steps ? (float)p.k / p.steps : 1, half = min(t.w, t.h) / 2, q = 1 - f, in = p.steps && !(flat && p.k == p.steps) ? min(24 * S, half * .8f) * f : 0, pull = min(44 * S, half * .9f) * q * q;  // from this far inside its edge on
     const float hw = t.w / 2, hh = t.h / 2, dx = min(pull, hw * .55f), dy = min(pull, hh * .55f), sx = hw / (hw - dx), sy = hh / (hh - dy);  // larger around its middle: the edge shows what lies further in
     Ref<IVisual> v;
     if (!v.from(p.sp)) return;
@@ -220,12 +223,14 @@ Live* liveOpen(int x, int y, int w, int h, const LiveTile* t, int n, HWND under)
         hk->InsertAtTop(o->back);
         hv->put_Opacity(0);
         kids->InsertAtBottom(hv);
+        o->shot = vs.p; o->shot->AddRef();
     }
     for (int i = 0; ok && i < n; i++) {
         const int steps = !bends ? 0 : min(t[i].w, t[i].h) > 120 * S ? 9 : 6;
         for (int k = 0; ok && k <= steps; k++) ok = piece(o, kids, su, t[i], i, k, steps);
     }
     if (!ok) { liveClose(o); return 0; }
+    o->tiles.assign(t, t + n);
     o->root->put_Size(V2{ (float)w, (float)h });
     o->root->put_Opacity(g_blur);
     ct->put_Root(o->root);
@@ -243,12 +248,30 @@ void liveGrow(Live* o, float ax, float ay, float kx, float ky, float a) {
 }
 void liveBlur(float a) { g_blur = a; }
 void liveFresh(Live* o) { if (o) o->root->put_Opacity(o->seen * g_blur); }
-void liveShape(Live* o, const LiveTile* t) { if (o) for (auto& p : o->parts) place(p, t[p.of]); }
+void liveShape(Live* o, const LiveTile* t) {
+    if (!o) return;
+    for (size_t i = 0; i < o->tiles.size(); i++) o->tiles[i] = t[i];
+    for (auto& p : o->parts) place(p, t[p.of], o->flat);
+}
+void liveSize(Live* o, int x, int y, int w, int h, const LiveTile* t) {
+    if (!o) return;
+    const V2 z = { (float)w, (float)h };
+    o->root->put_Size(z);
+    if (o->shot) { o->back->put_Size(z); o->shot->put_SourceSize(z); }
+    liveShape(o, t);
+    SetWindowPos(o->wnd, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+void liveFlat(Live* o, bool on) {      // the innermost piece is always live, on every screen: it covers all of it
+    if (!o || o->flat == on) return;
+    o->flat = on;
+    for (auto& p : o->parts) place(p, o->tiles[p.of], on);
+}
 void livePace(Live* o, UINT ms) { if (o && o->pace != ms) { o->pace = ms; SetTimer(o->wnd, 1, ms, 0); } }
 void liveClose(Live*& o) {
     if (!o) return;
     for (auto& p : o->parts) { p.sp->Release(); p.rr->Release(); p.sb->Release(); }
     if (o->wnd) KillTimer(o->wnd, 1);
+    if (o->shot) o->shot->Release();
     if (o->back) o->back->Release();
     if (o->root) o->root->Release();
     if (o->target) { Ref<ABI::Windows::Foundation::IClosable> c; if (c.from(o->target)) c->Close(); o->target->Release(); }
@@ -261,6 +284,8 @@ Live* liveOpen(int, int, int, int, const LiveTile*, int, HWND) { return 0; }
 HWND liveWnd(Live*) { return 0; }
 void liveGrow(Live*, float, float, float, float, float) {}
 void liveShape(Live*, const LiveTile*) {}
+void liveSize(Live*, int, int, int, int, const LiveTile*) {}
+void liveFlat(Live*, bool) {}
 void livePace(Live*, UINT) {}
 void liveBlur(float) {}
 void liveFresh(Live*) {}

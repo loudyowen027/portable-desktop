@@ -30,6 +30,7 @@ Up to version 2 this app was called **Digital Clock**.
 - **Corner clock**: while the dock is away, a small glass clock stays in a corner of the screen. It grows into a banner when a notification arrives and then keeps a count of what you have not seen. It steps aside when the mouse comes near and stays away from full screen games and videos
 - **Several screens**: turn desktop mode on or off for each screen, on a small map in the settings or in the menu of the dock
 - **Its own glass panels**: Start with search, a control center (Wi-Fi, Bluetooth, volume, sound output, brightness, keep awake, settings, leaving full screen), and a calendar with your latest notifications
+- **A glass task manager**: processes grouped by app, with search, sorting, **End Task**, and graphs for CPU, memory, disk, network and GPU. Drag its edges to resize it, and set how see-through it is
 - **Desktop menu**: right-click for refresh, sorting, icon size, new folder, paste as shortcut, tools, desktops and wallpaper
 - **Start with Windows** (optional), straight into desktop mode
 - **Updates**: look for a newer version on GitHub from the settings, and install it with a click
@@ -77,7 +78,7 @@ The app requires 64-bit Windows 10 or 11. The exe is not code-signed, so Windows
 | Leave full screen or close settings | `Esc`. In desktop mode: **Exit Full Screen** in the control center |
 | Open, switch to or minimize an app | Click it in the dock. With several windows open you see them all and pick one |
 | See the windows of an app | Rest the mouse on it in the dock. The cross on a picture closes that window |
-| Change the brightness | The brightness slider in the control center |
+| Change the brightness | The brightness slider in the control center, for monitors and the built-in screen of a laptop |
 | Select several shortcuts | Drag a box on the empty desktop, Ctrl + click, or Ctrl + A |
 | Change the Wi-Fi network or Bluetooth device | Click the name next to its button in the control center. The round arrow (or `F5`) searches for networks again |
 | Pin or unpin an app | Right-click it in the dock, or drag a shortcut from the desktop onto the dock |

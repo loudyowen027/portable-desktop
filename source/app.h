@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION "3.17.0"          // shown in Settings; keep app.rc and app.manifest the same
+#define APP_VERSION "3.21.0"          // shown in Settings; keep app.rc and app.manifest the same
 
 #ifndef APP_ID
 #define APP_ID L"PortableDesktop"    // build with another one to run a test copy next to the real app
@@ -54,6 +54,7 @@ struct Media {  // what is playing right now, in any app
 FARPROC sysProc(const wchar_t* dll, const char* fn);
 #define SYS(dll, fn) ((decltype(&fn))sysProc(L##dll, #fn))
 
+float screenRoom();  // how much fits on the main screen at its scale: 1 = as on a 1920 x 1080 screen at 100% or more, down to .6. For sizes nobody has chosen yet.
 wstr utf16(const char* s, int n = -1);
 std::string utf8(const wstr& s);
 std::string readFile(const wstr& path);  // up to 1 MB; empty when it cannot be read

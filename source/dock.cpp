@@ -1,6 +1,7 @@
 // Portable Desktop - desktop mode: a glass dock in place of the Windows taskbar.
 // Only documented window functions are used: nothing is loaded into other programs and no keys are watched.
 #include "dock.h"
+#include "tasks.h"
 #include "desk.h"
 #include "glass.h"
 #include "live.h"
@@ -1470,7 +1471,7 @@ static void leaveMenu(float x, bool all) {
     case X_LEAVE: PostMessageW(g_main, WM_APP_DOCK, DK_LEAVE, 0); break;
     case X_CLOSE: PostMessageW(g_main, WM_APP_DOCK, DK_CLOSE, 0); break;
     case X_SET: settings(); break;
-    case X_TASKS: deskOpen(L"taskmgr.exe", 0); break;
+    case X_TASKS: { POINT p; GetCursorPos(&p); tasksShow(p); break; }
     }
 }
 

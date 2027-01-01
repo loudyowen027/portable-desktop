@@ -56,13 +56,16 @@ struct Pane {
     bool show(float w, float h, int left, int top, float round, bool active, float body = 1);  // left, top = device pixels on the screen
     void close();
     void redraw();
+    void shift(int dx, int dy);        // device pixels: it goes elsewhere on the screen
+    bool reshape(float w, float h, int left, int top);  // another size while it stays open; redraw() comes after it. Without alive() it wants a new show() in the end
+    bool alive() const { return live != 0; }
     bool zone(float x, float y, float w, float h, int id, int arg = 0, int slide = 0);  // while painting; true = the mouse is on it
     void lens(Surf&, float x, float y, float w, float h, float r);  // while painting: the drop of glass goes there. Only for what the mouse is on
     void slide(Surf&, float x, float y, float w, float h, float r, Col c);  // while painting: the mark on the chosen one, it flows over when another is chosen
     void tip(const wstr& t, float cx, float top, float minW, float minH);  // while painting: the whole name of what the mouse is on
     Glide glow, pill;                  // the drop under the mouse; the mark on the chosen one of several
     bool aimed = false;                // while painting: the drop has a place
-    Col tint = { 0, 0 };               // of the drop, a = 0: clear glass
+    float solid = 0;                   // 0..1 = how much more it hides than glass does, for what has to be read well
     Col ink(float a = 1) const { return { 0xFFFFFF, a }; }
     Col plate(float a = 1) const { return { 0xFFFFFF, .12f * a }; }
     // what a pane does
@@ -83,6 +86,9 @@ struct Pane {
     LRESULT proc(UINT, WPARAM, LPARAM);
 private:
     Surf s, base;
+    float thick = 1;
+    bool resized = false;
+    float bend = 0;                    // how round its corners are
     HBITMAP bmp = 0; HDC dc = 0;
     int px = 0, py = 0;
     ULONGLONG born = 0;
@@ -94,10 +100,30 @@ private:
     HBITMAP bmp2 = 0; HDC dc2 = 0; uint32_t* p2 = 0; float fromX = .5f, fromY = 1;  // while it opens: a smaller picture that grows out of this point
     Live* live = 0; bool settled = false;  // what moves behind it, seen through the glass; 0 = a picture of it
     void present();
+    void edges();
     void flow();
     void grown();
 };
 
+// A line of text that is edited like any other: click, select with the mouse, arrows, copy and paste. Its zone is an SL_RIGHT one that it makes itself.
+struct Field {
+    wstr t;
+    bool on = false, lit = true;       // on = it was clicked: the arrows belong to it. lit = the caret blinks
+    void paint(Pane& p, Surf& s, int id, const wchar_t* hint, float x, float y, float w, float h, float size);
+    void mouse(float pos, bool end);   // from Pane::drag()
+    bool key(HWND wnd, WPARAM k, bool& changed);  // true = it was for the text
+    bool type(wchar_t c, size_t most); // true = the text is another one
+    void set(const wstr& v) { t = v; at = from = (int)t.size(); }
+    void clear() { set(L""); }
+private:
+    int at = 0, from = 0;              // the caret; the other end of what is selected
+    float w = 1, off = 0, size = 13; bool held = false; ULONGLONG when = 0;
+    float wide(int n) const;
+    bool cut();
+    void fix() { at = max(0, min(at, (int)t.size())); from = max(0, min(from, (int)t.size())); }
+    static int max(int a, int b) { return a > b ? a : b; }
+    static int min(int a, int b) { return a < b ? a : b; }
+};
 struct MenuItem {                      // id 0 without text = a line between groups
     int id = 0;
     wstr text, hint;

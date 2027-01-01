@@ -168,13 +168,34 @@ static void importRenamed(const wstr& old) {
     CopyFileW((old + L"\\config.ini").c_str(), (g_dataDir + L"\\config.ini").c_str(), TRUE);
 }
 
+float screenRoom() {
+#ifdef PD_TEST_ROOM
+    { const float t = PD_TEST_ROOM; if (t > 0) return t; }
+#endif
+    HMONITOR m = MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi = { sizeof mi };
+    UINT x = 96, y = 96;
+    auto dpi = (HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*))sysProc(L"shcore.dll", "GetDpiForMonitor");
+    if (!GetMonitorInfoW(m, &mi)) return 1;
+    if (!dpi || FAILED(dpi(m, 0, &x, &y)) || !x) x = 96;
+    const float k = 96.f / x, w = (mi.rcMonitor.right - mi.rcMonitor.left) * k / 1920, h = (mi.rcMonitor.bottom - mi.rcMonitor.top) * k / 1080;
+    return max(.6f, min(1.f, min(w, h)));
+}
+static void fitConfig() {  // the first time: a small screen gets a smaller dock, icons and clock
+    const float r = screenRoom();
+    if (r >= .98f) return;
+    C.dockSize = max(28, (int)(C.dockSize * r + .5f));
+    if (r < .9f) C.iconSize = 0;
+    C.size = (int)(C.size * r + .5f);
+    C.mediaSize = max(70, (int)(C.mediaSize * r + .5f));
+}
 static void loadConfig() {
     g_dataDir = env(L"APPDATA") + L"\\PortableDesktop";
     const wstr old = env(L"APPDATA") + L"\\DigitalClock";
     importRenamed(old);
     std::vector<std::pair<std::string, std::string>> rest;
     std::string s = readFile(g_dataDir + L"\\config.ini");
-    if (s.empty()) { importOld(); saveConfig(); }
+    if (s.empty()) { fitConfig(); importOld(); saveConfig(); }
     for (size_t p = 0; p < s.size();) {
         size_t e = s.find('\n', p);
         if (e == std::string::npos) e = s.size();
@@ -891,7 +912,8 @@ static void redrawItems() { for (auto& i : items()) i.img.release(); }  // the c
 static void drawBand(Surf& s) {
     if (!g_band) return;
     const Box b = bandBox();
-    if (b.w >= 1 || b.h >= 1) roundRect(s, b.x, b.y, max(1.f, b.w), max(1.f, b.h), min(4.f, min(b.w, b.h) / 2), { 0x0A84FF, .2f }, { 0x4DA6FF, .9f });
+    if (b.w >= 1 || b.h >= 1) roundRect(s, b.x, b.y, max(1.f, b.w), max(1.f, b.h), 1, { 0xFFFFFF, .05f });
+    glassLens(s, b.x, b.y, b.w, b.h, min(14.f, min(b.w, b.h) / 2), 1, 1, 1);  // the icons under its edge bend with it
 }
 // The drop of glass under the mouse and the whole name of that shortcut.
 static Glide g_glow;
@@ -936,6 +958,7 @@ static void glowRoom(RECT& r) {
         if (IntersectRect(&t, &r, &b)) UnionRect(&r, &r, &b);
     };
     for (int n = 0; n < 2; n++) {
+        if (g_band) { const Box b = bandBox(); add(b.x - 1, b.y - 1, b.w + 2, b.h + 2); }
         const Box b = glowBox();
         if (b.w > 0) add(b.x - 1, b.y - 1, b.w + 2, b.h + 2);
         if (g_tipA > 0) add(g_tip.x - 11, g_tip.y - 11, g_tip.w + 22, g_tip.h + 22);

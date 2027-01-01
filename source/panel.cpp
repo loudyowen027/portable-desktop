@@ -1,10 +1,12 @@
 // Portable Desktop - the panels of the dock. Slow questions to Windows (radios, networks, monitors, installed apps) run on short background threads.
 #include "panel.h"
+#include "tasks.h"
 #include "glass.h"
 #include "desk.h"
 #include "tools.h"
 #include "tray.h"
 #include "dock.h"
+#include "light.h"
 #include <objbase.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -482,9 +484,9 @@ static std::vector<Near> nearby() {  // one line for each device: many answer tw
     return out;
 }
 
-// ================================================================ brightness: monitors are asked over their cable, which takes a moment
+// ================================================================ brightness: monitors are asked over their cable, which takes a moment; a laptop's own screen through Windows, see light.cpp
 enum { MOST = 8 };
-struct Light { HMONITOR mon; int lo, hi, now, no; bool can() const { return hi > lo; } float at() const { return can() ? (float)(now - lo) / (hi - lo) : 0; } };  // no = the number Windows gives the screen; lo = hi: it cannot be set from here
+struct Light { HMONITOR mon; int lo, hi, now, no; wstr panel; bool can() const { return hi > lo; } float at() const { return can() ? (float)(now - lo) / (hi - lo) : 0; } };  // no = the number Windows gives the screen; panel = its name when it is built in; lo = hi: it cannot be set from here
 static std::vector<Light> g_light;
 static volatile LONG g_want[MOST] = { -1, -1, -1, -1, -1, -1, -1, -1 }, g_writing;
 
@@ -502,15 +504,26 @@ static DWORD WINAPI lightThread(void*) {
     std::vector<HMONITOR> all;
     EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, LPRECT, LPARAM l) -> BOOL { ((std::vector<HMONITOR>*)l)->push_back(m); return TRUE; }, (LPARAM)&all);
     bool any = false;
+    Com com;
+    const std::vector<BuiltIn> own = builtInLights();
     for (HMONITOR m : all) {
         if (out->size() == MOST) break;
-        Light x = { m, 0, 0, 0, 0 };
+        Light x = { m, 0, 0, 0, 0, L"" };
         for (uint32_t b = screenBit(m); b; b >>= 1) x.no++;
-        physical(m, [&](HANDLE h) {
+        for (auto& b : own) if (x.panel.empty() && builtInIs(b.name, m)) { x.panel = b.name; x.hi = 100; x.now = b.now; any = true; }
+        if (x.panel.empty()) physical(m, [&](HANDLE h) {
             DWORD lo = 0, now = 0, hi = 0;
             if (SYS("dxva2.dll", GetMonitorBrightness)(h, &lo, &now, &hi) && hi > lo) { x.lo = (int)lo; x.hi = (int)hi; x.now = (int)now; any = true; }
         });
         out->push_back(x);
+    }
+    // a panel that goes by another name than its screen: it must be the only screen that cannot be set
+    if (own.size() == 1) {
+        int rest = 0, at = 0;
+        for (size_t i = 0; i < out->size(); i++) if (!(*out)[i].can()) { rest++; at = (int)i; }
+        bool used = false;
+        for (auto& l : *out) used = used || !l.panel.empty();
+        if (!used && rest == 1) { Light& l = (*out)[at]; l.panel = own[0].name; l.lo = 0; l.hi = 100; l.now = own[0].now; any = true; }
     }
     if (!any) out->clear();
     std::stable_sort(out->begin(), out->end(), [](const Light& a, const Light& b) { return a.no < b.no; });
@@ -519,13 +532,15 @@ static DWORD WINAPI lightThread(void*) {
 }
 static DWORD WINAPI lightSet(void* v) {  // only the newest wish counts while the slider moves
     std::vector<Light>* l = (std::vector<Light>*)v;
+    Com com;
     for (bool more = true; more;) {
         more = false;
         for (size_t i = 0; i < l->size(); i++) {
             const LONG w = InterlockedExchange(&g_want[i], -1);
             if (w < 0) continue;
             more = true;
-            physical((*l)[i].mon, [&](HANDLE h) { SYS("dxva2.dll", SetMonitorBrightness)(h, (DWORD)w); });
+            if (!(*l)[i].panel.empty()) builtInSet((*l)[i].panel, (int)w);
+            else physical((*l)[i].mon, [&](HANDLE h) { SYS("dxva2.dll", SetMonitorBrightness)(h, (DWORD)w); });
         }
     }
     delete l;
@@ -1019,7 +1034,7 @@ struct Quick : Pane {
             else if (okKey() && trying.empty()) joinNow(want); break;
         case Q_AWAKE: awakeSet(!awakeOn()); redraw(); break;
         case Q_SHOT: leaveTo(L"ms-screenclip:"); break;
-        case Q_TASKS: leaveTo(L"taskmgr.exe"); break;
+        case Q_TASKS: { POINT p; GetCursorPos(&p); close(); tasksShow(p); break; }
         case Q_SET: leaveTo(L"ms-settings:"); break;
         case Q_FOCUS: close(); toolShow(V_FOCUS); break;
         case Q_LOCK: close(); LockWorkStation(); break;
@@ -1483,8 +1498,10 @@ static int progOf(const wstr& id) { for (int i = 0; i < (int)g_progs.size(); i++
 static int homeProg(const wstr& id) { const int i = progOf(id); return i >= 0 && g_progs[i].lost ? -1 : i; }  // a removed program keeps its place on Home, in case it comes back
 
 void panelInit(const wstr& dir) {
+    tasksInit(dir);
     g_startFile = dir + L"\\start.ini";
     const std::string all = readFile(g_startFile);
+    if (all.empty()) { const float r = screenRoom(); g_cols = r < .9f ? 5 : 6; g_high = max((int)HIGH_MIN, (int)(620 * r + .5f)); }  // the first time
     int into = 0, at = 0;              // the tab the next apps belong to; -1 = one this version does not know
     bool tabs = false;
     for (size_t a = 0; a < all.size();) {
@@ -1570,11 +1587,12 @@ static Surf shrink(const Surf& a, int n) {  // a small copy, every pixel the ave
 }
 
 struct Start : Pane {
-    enum { S_APP = 1, S_TOP, S_FILES, S_SET, S_POWER, S_FIND, S_TAB, S_BOX, S_CAT, S_BACK, S_NAME, S_HIDDEN, S_SIZE, S_EDGE, S_VOID, S_PICK, S_PLUS, S_BAR, S_ADD, S_UNDO };
+    enum { S_APP = 1, S_TOP, S_FILES, S_SET, S_POWER, S_FIND, S_TAB, S_BOX, S_CAT, S_BACK, S_NAME, S_HIDDEN, S_SIZE, S_EDGE, S_VOID, S_PICK, S_PLUS, S_BAR, S_ADD, S_UNDO, S_TYPE };
     enum { I_NONE, I_FOLDER, I_CAT, I_HIDDEN, I_ADD };  // a page of its own, over the view; I_ADD = all apps, to choose some for this page or its folder
     enum { B_FOLDER = 1, B_TAB, B_GONE, B_HIDE, B_ALL, B_DONE, B_ADD };  // the buttons for what is selected
     struct Cell { int prog, entry; };              // prog -1 = a folder; entry = its place on Home or in the folder, -1 elsewhere
-    wstr find, name;
+    Field field;                                     // the search
+    wstr &find = field.t, name;
     std::vector<Cell> cells;
     std::vector<int> top, box[K_COUNT];            // positions in g_progs
     int inside = I_NONE, who = 0;                  // who = entry on the page or category; I_ADD: the folder, -1 = the page itself
@@ -1597,10 +1615,10 @@ struct Start : Pane {
     static constexpr float CW = 90, CH = 88, LIST = 106, BOX = 172, BOXH = 206, LINE = 42;
     int cols = 6;                                  // as many as there is room for on this screen
     std::vector<POINTFLOAT> spot;                  // where each cell is, from the top of the list
-    HWND ghost = 0; int gCols = 0, gHigh = 0;      // while the size is dragged: how large it would be
+    bool sized = false;                            // its size is being dragged
 
     void open() {
-        find.clear(); inside = I_NONE; naming = drag_ = picking = band = false; nameTab = -1;
+        field.clear(); field.on = false; inside = I_NONE; naming = drag_ = picking = band = false; nameTab = -1;
         picks.clear(); said.clear();
         build();
         put();
@@ -1626,44 +1644,40 @@ struct Start : Pane {
         saveStart();
         const wstr f = find;                       // the same page again, in the new size
         put();
-        find = f;
+        field.set(f);
         build(); redraw();
     }
-    void sizing(float x, float y, int how) {       // an edge or the button is dragged: a plain sheet shows the size
+    void sizing(int how) {                         // an edge or the button is dragged: Start follows, a column at a time
         if (how == 0) {
-            RECT r;
-            GetWindowRect(wnd, &r);
-            const float m = ceilf(PANE_EDGE * S), mx = r.left + m + x * S, my = r.top + m + y * S;
+            POINT c;
+            GetCursorPos(&c);
             const bool side = held.id == S_SIZE || held.arg != 1, up = held.id == S_SIZE || held.arg == 1 || held.arg > 2;
-            gCols = side ? (int)roundf((fabsf(mx - at.x) * 2 / S - 32) / CW) : cols;
-            gHigh = up ? (int)((at.y - my) / S) / 10 * 10 : (int)h;
-            fit(gCols, gHigh);
-            const int gw = (int)((gCols * CW + 32) * S), gh = (int)(gHigh * S);
+            int n = side ? (int)roundf((abs(c.x - at.x) * 2 / S - 32) / CW) : cols, hi = up ? (int)((at.y - c.y) / S) / 10 * 10 : (int)h;
+            fit(n, hi);
+            if (n == cols && hi == (int)h) return;
+            const int gw = (int)((n * CW + 32) * S);
             MONITORINFO mi = { sizeof mi };
             GetMonitorInfoW(MonitorFromPoint({ at.x, at.y - 10 }, MONITOR_DEFAULTTONEAREST), &mi);
             const int e = (int)(6 * S), gx = max((int)mi.rcMonitor.left + e, min((int)mi.rcMonitor.right - e - gw, (int)at.x - gw / 2));
-            if (!ghost) {
-                static bool known;
-                if (!known) {
-                    known = true;
-                    WNDCLASSW c = {};
-                    c.lpfnWndProc = DefWindowProcW; c.hInstance = GetModuleHandleW(0); c.lpszClassName = APP_ID L"Size"; c.hbrBackground = CreateSolidBrush(RGB(0x0A, 0x84, 0xFF));
-                    RegisterClassW(&c);
-                }
-                ghost = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, APP_ID L"Size", L"", WS_POPUP, gx, at.y - gh, gw, gh, 0, 0, GetModuleHandleW(0), 0);
-                if (ghost) SetLayeredWindowAttributes(ghost, 0, 90, LWA_ALPHA);
-            }
-            if (ghost) {
-                SetWindowPos(ghost, HWND_TOPMOST, gx, at.y - gh, gw, gh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                SetWindowRgn(ghost, CreateRoundRectRgn(0, 0, gw + 1, gh + 1, (int)(56 * S), (int)(56 * S)), TRUE);
-            }
+            if (!reshape(n * CW + 32, (float)hi, gx, at.y - (int)(hi * S))) return;
+            cols = n; sized = true;
+            if (top.size() > (size_t)cols) top.resize(cols);
+            build(); redraw();
             return;
         }
-        if (!ghost) return;
-        DestroyWindow(ghost); ghost = 0;
-        if (how == 1 && (gCols != cols || gHigh != (int)h)) resize(gCols, gHigh);
+        if (!sized) return;
+        sized = false;
+        if (alive() || how == 2) { g_cols = cols; g_high = (int)h; saveStart(); }
+        else resize(cols, (int)h);                 // without live glass: a new picture of what is behind it
     }
-    LPCWSTR cursor() override { return hot.id == S_EDGE ? hot.arg == 1 ? IDC_SIZENS : hot.arg == 3 ? IDC_SIZENWSE : hot.arg == 4 ? IDC_SIZENESW : IDC_SIZEWE : hot.id && hot.id != S_VOID ? IDC_HAND : IDC_ARROW; }
+    void drag(int id, float pos, bool end) override {
+        if (id != S_TYPE) return;
+        if (naming) endName();
+        caret = true;
+        field.mouse(pos, end);
+        redraw();
+    }
+    LPCWSTR cursor() override { return hot.id == S_TYPE ? IDC_IBEAM : hot.id == S_EDGE ? hot.arg == 1 ? IDC_SIZENS : hot.arg == 3 ? IDC_SIZENWSE : hot.arg == 4 ? IDC_SIZENESW : IDC_SIZEWE : hot.id && hot.id != S_VOID ? IDC_HAND : IDC_ARROW; }
     bool asList() const { return view() == V_ALL && find.empty() && inside == I_NONE; }  // names under each other, like the Start of Windows
     static wstr letter(const Prog& p) { const wchar_t c = p.low.empty() ? L'#' : p.low[0]; return IsCharAlphaW(c) ? upper1(c) : wstr(L"#"); }
     static wstr upper1(wchar_t c) { CharUpperBuffW(&c, 1); return wstr(1, c); }
@@ -1683,7 +1697,7 @@ struct Start : Pane {
     }
     int lineCols() const { return max(1, (int)((cols * CW) / 250)); }
     float lineW() const { return cols * CW / lineCols(); }
-    void closed() override { if (naming) endName(); drag_ = band = false; if (ghost) { DestroyWindow(ghost); ghost = 0; } }
+    void closed() override { if (naming) endName(); drag_ = band = false; sized = false; }
     void build() {
         cells.clear(); top.clear();
         for (auto& b : box) b.clear();
@@ -1906,9 +1920,8 @@ struct Start : Pane {
         glassIcon(s, IC_SIZE, w - 45, 25, 20, ink(.85f));
         roundRect(s, 16, 16, w - 78, 38, 19, ink(.12f), ink(.12f));
         glassIcon(s, IC_SEARCH, 29, 26, 18, ink(.7f));
-        const float tw = find.empty() ? 0 : textSize(find, w - 156, font(14, 500)).cx / S;
-        text(s, find.empty() ? L"Type to search" : find, 56, 25, w - 136, ink(find.empty() ? .5f : 1), font(14, 500));
-        if (caret && !find.empty()) fillRect(s, 57 + tw, 27, 1.5f, 17, ink(.9f));
+        field.lit = caret;
+        field.paint(*this, s, S_TYPE, L"Type to search", 56, 16, w - 136, 38, 14);
         tabs(s);
         const float end = h - 60;
         s.clip(0, LIST, w, end - LIST);
@@ -2253,7 +2266,8 @@ struct Start : Pane {
         redraw();
     }
     void carry(float x, float y, int how) override {
-        if (held.id == S_SIZE || held.id == S_EDGE) { sizing(x, y, how); return; }
+        field.on = false;
+        if (held.id == S_SIZE || held.id == S_EDGE) { sizing(how); return; }
         if (held.id == S_TAB) { if (naming) endName(); if (reorder(x)) redraw(); if (how) saveStart(); return; }
         if (!drag_ && (band || held.id == S_VOID || (held.id == S_APP && held.arg < (int)cells.size() && (inside == I_ADD || (picking && !picked(cells[held.arg])))))) { if (naming) endName(); frame(x, y, how); return; }
         if (how == 0 && !drag_) {
@@ -2373,6 +2387,7 @@ struct Start : Pane {
         apply(c, chosen());
     }
     void act(int id, int arg) override {
+        field.on = false;
         if (naming && (id == S_NAME || (id == S_TAB && arg == nameTab))) return;  // into the text that is written
         if (naming) endName();
         if (id == S_APP && arg < (int)cells.size()) { press(cells[arg], arg); return; }
@@ -2566,6 +2581,9 @@ struct Start : Pane {
     void wheel(int d) override { scroll = max(0.f, min(tall, scroll - d * .6f)); redraw(); }
     bool key(WPARAM k) override {
         if (naming) { if (k == VK_RETURN || k == VK_ESCAPE) { endName(); redraw(); return true; } return false; }
+        bool other = false;
+        if (field.key(wnd, k, other)) { caret = true; if (other) searched(); redraw(); return true; }
+        if (k == VK_UP || k == VK_DOWN) field.on = false;  // on to the apps
         if (GetKeyState(VK_CONTROL) < 0 && k == 'A') { button(B_ALL); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && k == 'Z') { undo(); return true; }
         if (k == VK_DELETE && !picks.empty() && onPage()) { apply(X_GONE, chosen()); return true; }
@@ -2610,14 +2628,16 @@ struct Start : Pane {
             return;
         }
         if (c == 8 && eat) { eat = false; return; }
-        if (c == 8) { if (find.empty()) return; find.pop_back(); }
-        else if (c >= 32 && c != 127 && find.size() < 60 && (c != ' ' || !find.empty())) find += c;
-        else return;
+        if (!field.type(c, 60)) return;
+        caret = true;
+        searched(); redraw();
+    }
+    void searched() {
         if (inside != I_ADD) { picks.clear(); if (!find.empty()) inside = I_NONE; }
-        build(); redraw();
+        build();
     }
     bool eat = false;  // the letter that belongs to a key that was used already
-    void tick() override { caret = !caret; const bool over = !said.empty() && !telling(); if (over) said.clear(); if (!find.empty() || naming || over) redraw(); }
+    void tick() override { caret = !caret; const bool over = !said.empty() && !telling(); if (over) said.clear(); if (!find.empty() || field.on || naming || over) redraw(); }
 };
 static Start g_start;
 
