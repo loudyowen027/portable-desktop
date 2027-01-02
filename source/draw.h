@@ -11,7 +11,7 @@ struct Surf {
     int x = 0, y = 0, w = 0, h = 0;      // position and size in device pixels
     int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;  // clip, device pixels, same space as x/y
     uint32_t* p = 0;                      // premultiplied BGRA
-    float shade = 0;                      // white text gets a dark copy this strong under it, for text on glass
+    float shade = 0;                      // 0..1: light text and icons cast a soft shadow this strong, for text on glass
     void alloc(int X, int Y, int W, int H);
     void release();
     void clip(float X, float Y, float W, float H);
@@ -34,6 +34,16 @@ void columns(Surf&, const float* tall, const float* opacity, int bottom, float f
 void blit(Surf& dst, const Surf& src, int atX, int atY, float alpha, bool opaque = false);  // opaque = src has no see-through pixels
 SIZE textSize(const wstr&, float maxW, const TextOpt&);                     // device pixels
 void text(Surf&, const wstr&, float x, float y, float w, Col, const TextOpt&);
+void textLook(int size, int weight);                                        // what the user chose for all small text: percent, and how much heavier (0, 100, 200)
+// A soft shadow under whatever is drawn on the surface that shadowOn() gives; shadowOff() lays it down. 0 = out of sight. Box in device pixels.
+Surf* shadowOn(const Surf& s, float x, float y, float w, float h);
+void shadowOff(Surf& s, float a);
+// Something in one colour that was drawn before, with its shadow: text and icons. Drawing it again from scratch for every frame is slow.
+struct Stencil { int x = 0, y = 0, w = 0, h = 0, base = 0; bool no = false; std::vector<uint8_t> ink, edge, cloud; };  // x, y = from its origin; no = it cannot be kept
+Stencil* stencilOf(const std::wstring& key);                                // 0 = not there yet
+Stencil* stencilAdd(const std::wstring& key, const Surf& drawn);            // drawn in white on an empty surface
+void stencilPut(Surf& s, Stencil& k, int atX, int atY, Col c, float shadow);  // shadow 0 = none
+inline bool castsShadow(const Surf& s, Col c) { return s.shade > 0 && (c.rgb >> 16 & 255) * 3 + (c.rgb >> 8 & 255) * 6 + (c.rgb & 255) > 1500; }
 
 // Large text drawn from the font outlines, with every digit the same width.
 struct BigText { int w, h; float ascent; };

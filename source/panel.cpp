@@ -1,6 +1,7 @@
 // Portable Desktop - the panels of the dock. Slow questions to Windows (radios, networks, monitors, installed apps) run on short background threads.
 #include "panel.h"
 #include "tasks.h"
+#include "files.h"
 #include "glass.h"
 #include "desk.h"
 #include "tools.h"
@@ -488,7 +489,7 @@ static std::vector<Near> nearby() {  // one line for each device: many answer tw
 enum { MOST = 8 };
 struct Light { HMONITOR mon; int lo, hi, now, no; wstr panel; bool can() const { return hi > lo; } float at() const { return can() ? (float)(now - lo) / (hi - lo) : 0; } };  // no = the number Windows gives the screen; panel = its name when it is built in; lo = hi: it cannot be set from here
 static std::vector<Light> g_light;
-static volatile LONG g_want[MOST] = { -1, -1, -1, -1, -1, -1, -1, -1 }, g_writing;
+static volatile LONG g_want[MOST] = { -1, -1, -1, -1, -1, -1, -1, -1 }, g_writing, g_wishes;  // g_wishes = how often it was set
 
 template <class F> static void physical(HMONITOR m, F f) {
     DWORD n = 0;
@@ -500,6 +501,7 @@ template <class F> static void physical(HMONITOR m, F f) {
     SYS("dxva2.dll", DestroyPhysicalMonitors)(n, p.data());
 }
 static DWORD WINAPI lightThread(void*) {
+    const LONG wishes = g_wishes;
     auto* out = new std::vector<Light>;
     std::vector<HMONITOR> all;
     EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, LPRECT, LPARAM l) -> BOOL { ((std::vector<HMONITOR>*)l)->push_back(m); return TRUE; }, (LPARAM)&all);
@@ -527,6 +529,7 @@ static DWORD WINAPI lightThread(void*) {
     }
     if (!any) out->clear();
     std::stable_sort(out->begin(), out->end(), [](const Light& a, const Light& b) { return a.no < b.no; });
+    if (wishes != g_wishes) { delete out; return lightThread(0); }  // set while the monitors were asked: the answer is old
     answer(WM_P_LIGHT, out);
     return 0;
 }
@@ -550,6 +553,7 @@ static DWORD WINAPI lightSet(void* v) {  // only the newest wish counts while th
 static void setLight(size_t i, int value) {
     if (i >= g_light.size()) return;
     g_light[i].now = value;
+    InterlockedIncrement(&g_wishes);
     InterlockedExchange(&g_want[i], value);
     if (!InterlockedExchange(&g_writing, 1)) thread(lightSet, new std::vector<Light>(g_light));
 }
@@ -615,7 +619,7 @@ static const float PADP = 14;
 static Media g_play;          // what is playing, without the picture file
 static Surf g_art;
 static void transport(Surf& s, int kind, float x, float y, float z, Col c) {  // MC_...; filled, unlike the other icons
-    if (s.shade > 0 && c.rgb == 0xFFFFFF) { const float d = s.shade; s.shade = 0; transport(s, kind, x, y + 1 / S, z, { 0, c.a * d }); s.shade = d; }
+    if (castsShadow(s, c)) if (Surf* to = shadowOn(s, (x - z) * S, (y - z) * S, 2 * z * S, 2 * z * S)) { transport(*to, kind, x, y, z, { 0xFFFFFF, 1 }); shadowOff(s, s.shade * c.a); }
     if (kind == MC_TOGGLE && g_play.playing) { roundRect(s, x - z * .55f, y - z * .6f, z * .38f, z * 1.2f, z * .1f, c); roundRect(s, x + z * .17f, y - z * .6f, z * .38f, z * 1.2f, z * .1f, c); return; }
     if (kind == MC_TOGGLE) { const float t[] = { x - z * .42f, y - z * .66f, x + z * .7f, y, x - z * .42f, y + z * .66f }; triangle(s, t, c); return; }
     for (int i = 0; i < 2; i++) {
@@ -640,7 +644,7 @@ struct Quick : Pane {
     struct Dev { wstr name; GUID box; bool on, audio, mine; };
     std::vector<Dev> devs;            // the lines on the Bluetooth page, as painted
     bool rest = false;                // also those that are not in reach
-    int ticks = 0;
+    int ticks = 0, turn = 0, turnOf = -2;  // turn = what is left of the wheel, and for which screen
     ULONGLONG seek = 0;               // Wi-Fi: the search goes on until then
     bool asking = false, placed = false;  // for Location; it was turned on from here
 
@@ -676,11 +680,16 @@ struct Quick : Pane {
         }
         show(WIDE, max(H, tallH), at.x - (int)(WIDE / 2 * S), at.y - (int)(max(H, tallH) * S), 30, true);
     }
+    // A piece of glass on the glass. on = it is lit from within: that says on or chosen, without a colour.
+    void knob(Surf& s, float x, float y, float W, float H, float r, bool on, bool h, float a = 1) {
+        roundRect(s, x, y, W, H, r, ink((on ? h ? .44f : .36f : h ? .17f : .07f) * a));
+        glassDrop(s, x, y, W, H, r, on ? 1.f : h ? .8f : .2f);
+    }
     void connect(Surf& s, float y, int id, int go, int icon, const wchar_t* name, const wstr& state, bool on, bool off) {
         const bool h1 = !off && zone(8, y, 54, 64, id), h2 = zone(62, y, BIG - 70, 64, go);
-        roundRect(s, 62, y + 8, BIG - 70, 48, 14, plate(h2 ? 1.7f : .6f));  // a button of its own: it opens the list
-        circle(s, 36, y + 32, 23, 0, on ? Col{ 0x0A84FF, h1 ? .85f : 1 } : ink(h1 ? .28f : .17f));
-        glassIcon(s, icon, 25, y + 21, 22, on ? Col{ 0xFFFFFF, 1 } : ink(off ? .4f : .95f));
+        knob(s, 62, y + 8, BIG - 70, 48, 16, false, h2);  // a button of its own: it opens the list
+        knob(s, 13, y + 9, 46, 46, 23, on, h1);
+        glassIcon(s, icon, 25, y + 21, 22, ink(on ? 1 : off ? .4f : .7f));
         text(s, name, 69, y + 15, BIG - 92, ink(), font(12.5f, 700));
         text(s, state, 69, y + 32, BIG - 92, ink(.72f), font(10.5f, 500));
         glassIcon(s, IC_RIGHT, BIG - 24, y + 26, 12, ink(h2 ? 1 : .65f));
@@ -695,15 +704,15 @@ struct Quick : Pane {
         for (int i = 0; i < 3; i++) {
             const bool can = any && (i == MC_TOGGLE ? g_play.canToggle : i == MC_PREV ? g_play.canPrev : g_play.canNext);
             const float cx = x + BIG / 2 + (i - 1) * 46;
-            if (can && zone(cx - 22, 106, 44, 44, Q_MEDIA, i)) circle(s, cx, 128, 20, 0, ink(.16f));
+            if (can && zone(cx - 22, 106, 44, 44, Q_MEDIA, i)) lens(s, cx - 20, 108, 40, 40, 20);
             transport(s, i, cx, 128, i == MC_TOGGLE ? 15.f : 12.f, ink(can ? 1 : .35f));
         }
     }
     void round(Surf& s, float x, float y, int id, int icon, const wchar_t* name, bool on = false) {
         const bool h = zone(x, y, U, U, id);
-        if (on) circle(s, x + U / 2, y + U / 2, U / 2 - 1, 0, { 0x0A84FF, h ? .85f : .95f });
-        else if (h) circle(s, x + U / 2, y + U / 2, U / 2 - 1, 0, ink(.14f));
-        const Col c = on ? Col{ 0xFFFFFF, 1 } : ink();
+        if (on) knob(s, x + 3, y + 3, U - 6, U - 6, U / 2 - 3, true, h);
+        else if (h) lens(s, x + 3, y + 3, U - 6, U - 6, U / 2 - 3);
+        const Col c = ink();
         glassIcon(s, icon, x + U / 2 - 12, y + 14, 24, c);
         text(s, name, x + 4, y + 43, U - 8, { c.rgb, .92f }, font(10, 600, AL_CENTER));
     }
@@ -712,22 +721,27 @@ struct Quick : Pane {
         const float W = towerW(), level = off ? 0 : v;
         const bool h = !off && zone(x, y, W, BIG, id, arg, SL_UP);
         if (level > 0) {
-            s.clip(x, y + BIG * (1 - level), W, BIG * level);
-            roundRect(s, x, y, W, BIG, towerR(), { 0xFFFFFF, .95f });
+            const float top = y + BIG * (1 - level);
+            s.clip(x, top, W, BIG * level);
+            roundRect(s, x, y, W, BIG, towerR(), ink(h || (held.id == id && held.arg == arg) ? .42f : .36f));
+            glassDrop(s, x, y, W, BIG, towerR(), 1);
+            s.unclip();
+            s.clip(x, top, W, 1.5f);   // the bright line where it ends
+            roundRect(s, x, y, W, BIG, towerR(), ink(.75f));
             s.unclip();
         }
-        const bool light = id == Q_LIGHT, mute = !light && (g_muted || v < .005f), over = level > .24f;
+        const bool light = id == Q_LIGHT, mute = !light && (g_muted || v < .005f), over = level > .24f, tagged = more && hot.id == Q_SCREENS;
         const bool m = !light && !off && zone(x + W / 2 - 22, y + BIG - 50, 44, 42, Q_MUTE);  // over the slider
-        const Col c = off ? ink(.35f) : !over ? ink(m ? 1 : .95f) : light ? Col{ 0xFFB800, 1 } : Col{ m ? 0x0A84FFu : 0x3AA0F5u, 1 };
+        const Col c = ink(off ? .35f : m || over ? 1 : .9f);
         glassIcon(s, light ? IC_SUN : mute || off ? IC_MUTE : IC_SOUND, x + W / 2 - 13, y + BIG - 42, 26, c);
         if (!tag.empty()) {
             const float ty = y + BIG - 68;
-            const Col t = level > .42f ? Col{ 0x1F2937, .75f } : ink(off ? .4f : .9f);
+            const Col t = ink(off ? .4f : .95f);
             if (more && zone(x + 5, ty - 5, W - 10, 25, Q_SCREENS)) roundRect(s, x + 5, ty - 4, W - 10, 23, 11, { t.rgb, .16f });
             text(s, tag, x, ty, W, t, font(more ? 10.5f : 12.f, 700, AL_CENTER));
         }
         if (off && light) text(s, L"Not here", x, y + 12, W, ink(.45f), font(9, 600, AL_CENTER));
-        if (h || m || (held.id == id && held.arg == arg)) text(s, std::to_wstring((int)roundf(v * 100)) + L"%", x, y + 12, W, level > .86f ? Col{ 0x1F2937, .85f } : ink(), font(12, 700, AL_CENTER));
+        if (h || m || tagged || (held.id == id && held.arg == arg)) text(s, std::to_wstring((int)roundf(v * 100)) + L"%", x, y + 12, W, ink(), font(12, 700, AL_CENTER));
     }
     // One line on the page of the screens: name, slider, percent.
     void bar(Surf& s, float y, int arg, const wstr& name, float v, bool can) {
@@ -736,8 +750,8 @@ struct Quick : Pane {
         roundRect(s, x, ty, W, H, H / 2, ink(can ? .16f : .07f));
         if (!can) { text(s, L"Only on the monitor itself", x + 12, ty + 7, W - 20, ink(.5f), font(11, 500)); return; }
         zone(x, y, W, LINE, Q_LIGHT, arg, SL_RIGHT);
-        s.clip(x, ty, H + (W - H) * v, H); roundRect(s, x, ty, H + (W - H) * v, H, H / 2, { 0xFFFFFF, .95f }); s.unclip();
-        glassIcon(s, IC_SUN, x + 6, ty + 6, 16, { 0xF5A300, 1 });
+        s.clip(x, ty, H + (W - H) * v, H); knob(s, x, ty, H + (W - H) * v, H, H / 2, true, held.id == Q_LIGHT && held.arg == arg); s.unclip();
+        glassIcon(s, IC_SUN, x + 6, ty + 6, 16, ink());
         text(s, std::to_wstring((int)roundf(v * 100)) + L"%", x + W + 4, y + LINE / 2 - 7, 40, ink(.75f), font(11, 600, AL_RIGHT));
     }
     void lightBar(Surf& s, float y, int i) {  // -1 = all screens at once
@@ -756,11 +770,11 @@ struct Quick : Pane {
         media(s, x2);
 
         const bool on = awakeOn(), h = zone(0, y2, BIG, U, Q_AWAKE);
-        if (h) roundRect(s, 1, y2 + 1, BIG - 2, U - 2, U / 2 - 1, ink(.1f));
-        circle(s, 37, y2 + U / 2, 23, 0, on ? Col{ 0x0A84FF, 1 } : ink(.17f));
-        glassIcon(s, IC_AWAKE, 26, y2 + U / 2 - 11, 22, on ? Col{ 0xFFFFFF, 1 } : ink());
-        text(s, L"Keep Awake", 68, y2 + 21, BIG - 78, ink(), font(12.5f, 700));
-        text(s, on ? L"On" : L"Off", 68, y2 + 38, BIG - 78, ink(.72f), font(10.5f, 500));
+        if (h) lens(s, 3, y2 + 3, BIG - 6, U - 6, U / 2 - 3);
+        knob(s, 14, y2 + U / 2 - 23, 46, 46, 23, on, false);
+        glassIcon(s, IC_AWAKE, 26, y2 + U / 2 - 11, 22, ink(on ? 1 : .7f));
+        text(s, L"Keep Awake", 66, y2 + 21, BIG - 70, ink(), font(12.5f, 700));
+        text(s, on ? L"On" : L"Off", 66, y2 + 38, BIG - 78, ink(.72f), font(10.5f, 500));
 
         round(s, 0, y2 + U + GAP, Q_SHOT, IC_SHOT, L"Screenshot");
         round(s, U + GAP, y2 + U + GAP, Q_TASKS, IC_TASKS, L"Tasks");
@@ -780,8 +794,8 @@ struct Quick : Pane {
         const int mode = dockMode();   // the dock: out of the way, or always in view
         text(s, L"Dock", 20, y4 + 16, 50, ink(), font(12.5f, 700));
         const float mx = 74, mw = x2 - 7 + BIG - mx;
-        roundRect(s, mx, y4 + 7, mw, 34, 17, ink(.13f));
-        slide(s, mx + 3 + mode * (mw - 6) / 3, y4 + 10, (mw - 6) / 3, 28, 14, { 0x0A84FF, .95f });
+        knob(s, mx, y4 + 7, mw, 34, 17, false, false);
+        slide(s, mx + 3 + mode * (mw - 6) / 3, y4 + 10, (mw - 6) / 3, 28, 14, ink(.34f));
         for (int i = 0; i < 3; i++) {
             const float W = (mw - 6) / 3, bx = mx + 3 + i * W;
             const bool on2 = mode == i, h2 = zone(bx, y4 + 4, W, 40, Q_DOCK, i);
@@ -792,7 +806,7 @@ struct Quick : Pane {
         const float ay = y4 + 48 + GAP;
         for (int i = 0; i < 3; i++) {  // this app itself
             const float ax = i * (APPW + GAP);
-            if (zone(ax, ay, APPW, APPH, Q_APP, i)) roundRect(s, ax + 1, ay + 1, APPW - 2, APPH - 2, 21, ink(.14f));
+            if (zone(ax, ay, APPW, APPH, Q_APP, i)) lens(s, ax + 3, ay + 3, APPW - 6, APPH - 6, 19);
             glassIcon(s, APP[i].icon, ax + APPW / 2 - 11, ay + 10, 22, ink());
             text(s, APP[i].name, ax + 4, ay + 38, APPW - 8, ink(.92f), font(10.5f, 600, AL_CENTER));
         }
@@ -803,8 +817,8 @@ struct Quick : Pane {
     void row(Surf& s, float y, int i, int icon, const wstr& name, const wstr& state, bool on, bool can, bool lock = false, const wchar_t* does = L"") {  // does = what a click does, shown under the mouse
         const bool h = can && zone(8, y, w - 16, 42, Q_ROW, i);
         if (h) lens(s, 8, y, w - 16, 40, 12);
-        circle(s, 32, y + 20, 14, 0, on ? Col{ 0x0A84FF, 1 } : ink(.14f));
-        glassIcon(s, icon, 24, y + 12, 16, on ? Col{ 0xFFFFFF, 1 } : ink(.9f));
+        knob(s, 18, y + 6, 28, 28, 14, on, false);
+        glassIcon(s, icon, 24, y + 12, 16, ink(on ? 1 : .85f));
         const float t = h && *does ? 86.f : lock ? 34.f : 12.f;
         text(s, name, 56, state.empty() ? y + 11 : y + 4, w - 64 - t, ink(), font(13, on ? 600 : 500));
         if (!state.empty()) text(s, state, 56, y + 21, w - 64 - t, ink(.6f), font(11));
@@ -815,7 +829,7 @@ struct Quick : Pane {
         const float x = w - 60, y = 13;
         if (!radio) return;
         const bool h = !busy && zone(x - 6, y - 5, 56, 34, id), on = radio == 1;
-        roundRect(s, x, y, 42, 24, 12, on ? Col{ 0x0A84FF, busy ? .5f : h ? .85f : 1 } : ink(h ? .34f : .24f));
+        knob(s, x, y, 42, 24, 12, on, h, busy ? .5f : 1);
         circle(s, x + (on ? 30 : 12), y + 12, 9.5f, 0, { 0xFFFFFF, busy ? .6f : 1 });
     }
     void paintSign(Surf& s) {  // a network with a user name
@@ -842,7 +856,7 @@ struct Quick : Pane {
         }
         y += 4;
         const bool h = ready && !off && zone(16, y, w - 32, 40, Q_JOIN);
-        roundRect(s, 16, y, w - 32, 40, 13, ready && !off ? Col{ 0x0A84FF, h ? .85f : 1 } : ink(.12f));
+        knob(s, 16, y, w - 32, 40, 14, ready && !off, h);
         text(s, off ? L"Connecting..." : L"Connect", 16, y + 11, w - 32, ready && !off ? Col{ 0xFFFFFF, 1 } : ink(.5f), font(13.5f, 700, AL_CENTER));
         TextOpt n = font(12.5f, 500);
         n.maxLines = 6;
@@ -865,7 +879,7 @@ struct Quick : Pane {
         if (zone(w - 74, 118, 54, 38, Q_EYE)) lens(s, w - 72, 122, 50, 30, 10);
         text(s, shown ? L"Hide" : L"Show", w - 72, 129, 50, ink(.85f), font(12, 600, AL_CENTER));
         const bool h = ready && !off && zone(16, 170, w - 32, 40, Q_JOIN);
-        roundRect(s, 16, 170, w - 32, 40, 13, ready && !off ? Col{ 0x0A84FF, h ? .85f : 1 } : ink(.12f));
+        knob(s, 16, 170, w - 32, 40, 14, ready && !off, h);
         text(s, off ? L"Connecting..." : L"Connect", 16, 181, w - 32, ready && !off ? Col{ 0xFFFFFF, 1 } : ink(.5f), font(13.5f, 700, AL_CENTER));
         TextOpt n = font(12.5f, 500);
         n.maxLines = 3;
@@ -936,7 +950,7 @@ struct Quick : Pane {
                         : L"Windows hides the networks around you from desktop apps while Location is off. The button turns Location on for this PC and its desktop apps. Windows asks you to confirm it once.";
                     text(s, t, 20, y + 4, w - 40, ink(.75f), note); y += textSize(t, w - 40, note).cy / S + 14;
                     const bool on = !asking && zone(16, y, w - 32, 38, Q_ALLOW);
-                    roundRect(s, 16, y, w - 32, 38, 13, { 0x0A84FF, asking ? .5f : on ? .85f : 1 });
+                    knob(s, 16, y, w - 32, 38, 14, true, on, asking ? .5f : 1);
                     text(s, asking ? L"Waiting for Windows..." : placed ? L"Open Location Settings" : L"Show Available Networks", 20, y + 10, w - 40, { 0xFFFFFF, 1 }, font(13, 600, AL_CENTER));
                     y += 46;
                 } else if (g_wlan.list.empty()) text(s, L"Looking for networks...", 20, y + 4, w - 40, ink(.75f), note);
@@ -1070,6 +1084,17 @@ struct Quick : Pane {
         if (n != l.now) setLight(i, n);
     }
     void wheel(int d) override {
+        const bool all = hot.id == Q_SCREENS || (hot.id == Q_LIGHT && hot.arg < 0);
+        if (all || hot.id == Q_LIGHT) {  // 5% a notch; a touchpad sends small parts of one
+            const int key = all ? -1 : hot.arg;
+            if (key != turnOf || (d < 0) != (turn < 0)) { turn = 0; turnOf = key; }
+            turn += d;
+            const int n = turn / 24;
+            turn -= n * 24;
+            for (int i = 0; n && i < (int)g_light.size(); i++) if (g_light[i].can() && (all || i == key)) light(i, g_light[i].at() + n / 100.f);  // all: each keeps its distance to the others
+            if (n) redraw();
+            return;
+        }
         if (page != P_MAIN) { scroll = max(0.f, min(tall, scroll - d * .5f)); redraw(); return; }
         if ((hot.id == Q_VOL || hot.id == Q_MUTE) && g_vol >= 0) drag(Q_VOL, max(0.f, min(1.f, g_vol + d / 6000.f)), true);
     }
@@ -1499,6 +1524,7 @@ static int homeProg(const wstr& id) { const int i = progOf(id); return i >= 0 &&
 
 void panelInit(const wstr& dir) {
     tasksInit(dir);
+    filesInit(dir);
     g_startFile = dir + L"\\start.ini";
     const std::string all = readFile(g_startFile);
     if (all.empty()) { const float r = screenRoom(); g_cols = r < .9f ? 5 : 6; g_high = max((int)HIGH_MIN, (int)(620 * r + .5f)); }  // the first time

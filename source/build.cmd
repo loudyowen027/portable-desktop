@@ -12,13 +12,13 @@ for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Mic
 if not defined VS goto nocompiler
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul
 rc /nologo /fo app.res app.rc || goto failed
-cl /nologo /O2 /Gy /Gw /GR- /EHsc /std:c++17 /utf-8 /MT /MP main.cpp draw.cpp notify.cpp media.cpp audio.cpp tools.cpp desk.cpp dock.cpp glass.cpp live.cpp light.cpp panel.cpp tasks.cpp tray.cpp update.cpp island.cpp startup.cpp app.res "/Fe:..\Portable Desktop.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF user32.lib gdi32.lib uuid.lib windowscodecs.lib || goto failed
+cl /nologo /O2 /Gy /Gw /GR- /EHsc /std:c++17 /utf-8 /MT /MP main.cpp draw.cpp notify.cpp media.cpp audio.cpp tools.cpp desk.cpp dock.cpp glass.cpp live.cpp light.cpp panel.cpp tasks.cpp find.cpp files.cpp shell.cpp catch.cpp tray.cpp update.cpp island.cpp startup.cpp app.res "/Fe:..\Portable Desktop.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF user32.lib gdi32.lib uuid.lib windowscodecs.lib || goto failed
 del app.res *.obj
 goto ok
 
 :mingw
 windres app.rc -O coff -o app.res || goto failed
-g++ -O2 -std=c++17 -fno-strict-aliasing -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -s -static -municode -mwindows -Wl,--gc-sections,--dynamicbase,--nxcompat,--high-entropy-va main.cpp draw.cpp notify.cpp media.cpp audio.cpp tools.cpp desk.cpp dock.cpp glass.cpp live.cpp light.cpp panel.cpp tasks.cpp tray.cpp update.cpp island.cpp startup.cpp app.res -o "..\Portable Desktop.exe" -lgdi32 -luuid || goto failed
+g++ -O2 -std=c++17 -fno-strict-aliasing -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -s -static -municode -mwindows -Wl,--gc-sections,--dynamicbase,--nxcompat,--high-entropy-va main.cpp draw.cpp notify.cpp media.cpp audio.cpp tools.cpp desk.cpp dock.cpp glass.cpp live.cpp light.cpp panel.cpp tasks.cpp find.cpp files.cpp shell.cpp catch.cpp tray.cpp update.cpp island.cpp startup.cpp app.res -o "..\Portable Desktop.exe" -lgdi32 -luuid || goto failed
 del app.res
 
 :ok

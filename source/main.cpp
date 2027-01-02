@@ -6,6 +6,9 @@
 #include "island.h"
 #include "glass.h"
 #include "panel.h"
+#include "shell.h"
+#include "catch.h"
+#include "files.h"
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <commdlg.h>
@@ -71,7 +74,7 @@ struct Config {
     int seconds = 0, h24 = 1, date = 1;
     int notif = 1, corner = 3, duration = 8, maxVisible = 3;
     int startFs = 0, autohide = 1, awake = 1;
-    int desk = 1, dockSize = 42, dockPin = 0, magnify = 1, dockHide = 1, dockBar = 1, dockAll = 0, dockScreens = 0, dockHome = 0, isle = 3, isleCorner = 3, glassBlur = 100, glassDark = 45, iconSize = 1, winKey = 1;  // isle = ISLE_... for the clock in the corner while the dock is away; desk = full screen is a desktop with a dock; iconSize 0..2
+    int desk = 1, dockSize = 42, dockPin = 0, magnify = 1, dockHide = 1, dockBar = 1, dockAll = 0, dockScreens = 0, dockHome = 0, isle = 3, isleCorner = 3, glassBlur = 100, glassDark = 45, textShadow = 70, textSize = 100, textWeight = 0, iconSize = 1, winKey = 1;  // isle = ISLE_... for the clock in the corner while the dock is away; desk = full screen is a desktop with a dock; iconSize 0..2
     int volume = 70, focusMin = 25, breakMin = 5, longMin = 15;  // timer and alarm sound in percent; focus timer in minutes
 };
 static Config C;
@@ -85,7 +88,7 @@ static const IntKey INTS[] = {
     { "date", &Config::date, 0, 1 }, { "notifications", &Config::notif, 0, 1 }, { "corner", &Config::corner, 0, 3 },
     { "duration", &Config::duration, 0, 3600 }, { "max_visible", &Config::maxVisible, 1, 5 }, { "start_fullscreen", &Config::startFs, 0, 1 },
     { "autohide", &Config::autohide, 0, 1 }, { "keep_awake", &Config::awake, 0, 1 },
-    { "desktop_mode", &Config::desk, 0, 1 }, { "dock_size", &Config::dockSize, 24, 72 }, { "dock_size_pinned", &Config::dockPin, 0, 72 }, { "dock_magnify", &Config::magnify, 0, 1 }, { "dock_autohide", &Config::dockHide, 0, 1 }, { "dock_bar", &Config::dockBar, 0, 1 }, { "dock_all_screens", &Config::dockAll, 0, 1 }, { "dock_screens", &Config::dockScreens, 0, 0xFFFF }, { "dock_home", &Config::dockHome, 0, 0xFFFF }, { "corner_clock", &Config::isle, 0, 3 }, { "corner_clock_place", &Config::isleCorner, 0, 3 }, { "icon_size", &Config::iconSize, 0, 2 }, { "win_key", &Config::winKey, 0, 1 }, { "glass_blur", &Config::glassBlur, 0, 100 }, { "glass_darken", &Config::glassDark, 0, 85 },
+    { "desktop_mode", &Config::desk, 0, 1 }, { "dock_size", &Config::dockSize, 24, 72 }, { "dock_size_pinned", &Config::dockPin, 0, 72 }, { "dock_magnify", &Config::magnify, 0, 1 }, { "dock_autohide", &Config::dockHide, 0, 1 }, { "dock_bar", &Config::dockBar, 0, 1 }, { "dock_all_screens", &Config::dockAll, 0, 1 }, { "dock_screens", &Config::dockScreens, 0, 0xFFFF }, { "dock_home", &Config::dockHome, 0, 0xFFFF }, { "corner_clock", &Config::isle, 0, 3 }, { "corner_clock_place", &Config::isleCorner, 0, 3 }, { "icon_size", &Config::iconSize, 0, 2 }, { "win_key", &Config::winKey, 0, 1 }, { "glass_blur", &Config::glassBlur, 0, 100 }, { "glass_darken", &Config::glassDark, 0, 85 }, { "text_shadow", &Config::textShadow, 0, 100 }, { "text_size", &Config::textSize, 90, 120 }, { "text_weight", &Config::textWeight, 0, 200 },
     { "base_theme", &Config::base, 0, 2 }, { "cover_dim", &Config::coverDim, 0, 85 }, { "cover_blur", &Config::coverBlur, 0, 24 },
     { "media_player", &Config::media, 0, 2 }, { "media_position", &Config::mediaPos, 0, 8 }, { "media_size", &Config::mediaSize, 70, 300 },
     { "visualizer", &Config::vis, 0, 2 }, { "visualizer_height", &Config::visHeight, 10, 70 },
@@ -1168,14 +1171,16 @@ static void drawBar(Surf& s) {
 }
 
 // ================================================================ settings drawer
-enum Kind { K_LABEL, K_VALUE, K_SELECT, K_SLIDER, K_COLOR, K_SWATCH, K_POS, K_CORNER, K_SEGBOX, K_SEG, K_TOGGLE, K_BUTTON, K_GHOST, K_PILL, K_DETAIL, K_PANEL, K_RULE, K_SECT };
-enum Id { I_NONE, I_WIN, I_SCREEN, I_DPIN, I_DMAG, I_GBLUR, I_GDARK, I_DSIZE, I_PSIZE, I_ISLE, I_ISLEAT, I_FONT, I_SIZE, I_COLOR, I_SWATCH, I_POS, I_24H, I_SEC, I_DATE, I_THEME, I_PICK, I_FIT, I_DIM, I_BLUR, I_NOTIF, I_CORNER, I_DUR, I_MAX, I_REAL, I_LAST, I_MOCK, I_FS, I_HIDE, I_AWAKE, I_RESET, I_UPDATE, I_CLOSE, I_CDIM, I_CBLUR, I_MEDIA, I_MPOS, I_MSIZE, I_VIS, I_VISH, I_VOL, I_FOCUS, I_BREAK, I_LONG, I_IMPORT, I_ADDFILE, I_NEWDESK, I_IMPITEM, I_IMPALL, I_IMPGO, I_DESK, I_BOOT, I_GO, I_SECT };
-enum { S_BACK, S_CLOCK, S_MEDIA, S_NOTIF, S_TOOLS, S_LINKS, S_DESK, S_DOCK, S_SCREENS };  // the parts of the settings; one is open at a time
+enum Kind { K_LABEL, K_VALUE, K_SELECT, K_SLIDER, K_COLOR, K_SWATCH, K_POS, K_CORNER, K_SEGBOX, K_SEG, K_TOGGLE, K_BUTTON, K_GHOST, K_PILL, K_DETAIL, K_PANEL, K_RULE, K_SECT, K_GROUP, K_SAMPLE };
+enum Id { I_NONE, I_WIN, I_SCREEN, I_DPIN, I_DMAG, I_GBLUR, I_GDARK, I_GLOOK, I_FINE, I_TSHADOW, I_TSIZE, I_TWEIGHT, I_DSIZE, I_PSIZE, I_ISLE, I_ISLEAT, I_FONT, I_SIZE, I_COLOR, I_SWATCH, I_POS, I_24H, I_SEC, I_DATE, I_THEME, I_PICK, I_FIT, I_DIM, I_BLUR, I_NOTIF, I_CORNER, I_DUR, I_MAX, I_REAL, I_LAST, I_MOCK, I_FS, I_HIDE, I_AWAKE, I_RESET, I_UPDATE, I_CLOSE, I_CDIM, I_CBLUR, I_MEDIA, I_MPOS, I_MSIZE, I_VIS, I_VISH, I_VOL, I_FOCUS, I_BREAK, I_LONG, I_IMPORT, I_ADDFILE, I_NEWDESK, I_IMPITEM, I_IMPALL, I_IMPGO, I_DESK, I_BOOT, I_GO, I_SECT };
+enum { S_BACK, S_CLOCK, S_MEDIA, S_NOTIF, S_TOOLS, S_LINKS, S_DESK, S_DOCK, S_SCREENS, S_GLASS };  // the parts of the settings; one is open at a time
 struct Item { Kind kind; float x, y, w, h; int id, arg; wstr text; bool on; int v, lo, hi; };
 static std::vector<Item> g_items;
 static float g_scroll, g_contentH;
 static int g_hover = -1, g_dragId, g_dragBar = -1, g_open = -1;
-static bool g_busyTest;
+static bool g_busyTest, g_fine;  // g_fine = the sliders behind the three looks of the glass are out
+static const struct { const wchar_t* name; int blur, dark; } GLASS[] = { { L"Clear", 0, 10 }, { L"Frosted", 100, 45 }, { L"Dark", 100, 70 } };
+static int glassLook() { for (int i = 0; i < 3; i++) if (C.glassBlur == GLASS[i].blur && C.glassDark == GLASS[i].dark) return i; return -1; }
 static const uint32_t SW[] = { 0xFFFFFF, 0xE2E8F0, 0x111827, 0x38BDF8, 0x34D399, 0xFBBF24 };
 static HWND g_list;
 struct Found { wstr file, name; bool on; };
@@ -1242,57 +1247,23 @@ static void buildItems() {
     auto rule = [&](bool open) { if (open) y += 18; add(K_RULE, x, y, w, 1); y += 1; };
     y -= 8;
 
-    if (g_desk) {
-        std::vector<HMONITOR> mon;
-        EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM l) -> BOOL { ((std::vector<HMONITOR>*)l)->push_back(m); return TRUE; }, (LPARAM)&mon);
-        const HMONITOR home = MonitorFromWindow(W, MONITOR_DEFAULTTONEAREST);
-        int used = 0;
-        for (HMONITOR m : mon) used += m == home || (C.dockScreens & screenBit(m));
-        if (part(S_DOCK, L"Dock", dockModeName(dockMode()))) {
-            seg({ dockModeName(0), dockModeName(1), dockModeName(2) }, I_DPIN, dockMode(), x, y, w, 30); y += 38 + 8;
-            detail(C.dockHide ? L"Makes way for your apps. Push the mouse against the bottom edge of the screen to bring it back." : C.dockBar ? L"Always in view, as a sheet of glass across the screen. Your apps end above it, so nothing is covered." : L"Always in view, and keeps its rounded shape. Your apps get the whole screen, and the dock lies on top of them.", x, w); y += 14;
-            if (C.dockHide || !C.dockBar) slider(L"Size of the Dock", I_DSIZE, C.dockSize, 24, 72, L"px", x, w);
-            else slider(L"Size of the Full Bar", I_PSIZE, C.dockPin, 24, 72, L"px", x, w);
-            slider(L"Blur Behind the Glass", I_GBLUR, C.glassBlur, 0, 100, L"%", x, w);
-            slider(L"Darken the Glass", I_GDARK, C.glassDark, 0, 85, L"%", x, w); y -= 4;
-            detail(!C.glassBlur ? L"The glass is clear now. Darken it if text gets hard to read." : C.dockHide || !C.dockBar ? L"For the dock, Start, menus and the control center." : L"For Start, menus and the control center. The full bar keeps its own look.", x, w); y += 12;
-            toggle(L"Enlarge Icons Under the Mouse", I_DMAG, C.magnify, 8);
-            toggle(L"Windows Key Opens This Start", I_WIN, C.winKey, C.dockHide ? 14.f : 8.f);
-            if (!C.dockHide) {  // a pinned dock has the time in view already
-                const bool on = (C.isle & ISLE_ALERTS) != 0;
-                add(K_TOGGLE, x, y, w, 19, I_ISLE, C.isle ^ ISLE_ALERTS, L"Show New Alerts in a Corner", on); y += on ? 27 : 19;
-            } else {
-                add(K_LABEL, x, y, w, 17, 0, 0, L"In the Corner While the Dock Is Hidden"); y += 23;
-                seg({ L"Nothing", L"Clock", L"Alerts", L"Both" }, I_ISLE, C.isle, x, y, w, 26); y += C.isle ? 42 : 34;
-            }
-            if (C.dockHide ? C.isle != 0 : (C.isle & ISLE_ALERTS) != 0) {
-                static const wchar_t* CN[] = { L"Top Left", L"Top Right", L"Bottom Left", L"Bottom Right" };
-                for (int i = 0; i < 4; i++) add(K_CORNER, x + (i % 2) * ((w - 6) / 2 + 6), y + (i / 2) * 38, (w - 6) / 2, 32, I_ISLEAT, i, CN[i], C.isleCorner == i);
-                y += 70 + 8;
-                detail((C.isle & ISLE_ALERTS) && !C.notif ? L"To get alerts, also turn on Show Windows Notifications." : L"Moves aside when the mouse comes near. Never shows over full screen games and videos.", x, w);
-            }
+    add(K_GROUP, x, y, w, 16, 0, 0, L"Look"); y += 20;
+    if (part(S_GLASS, L"Glass and Text", glassLook() < 0 ? L"Custom" : GLASS[glassLook()].name)) {
+        add(K_SAMPLE, x, y, w, 62); y += 62 + 12;
+        add(K_LABEL, x, y, w, 17, 0, 0, L"Glass"); y += 23;
+        seg({ GLASS[0].name, GLASS[1].name, GLASS[2].name }, I_GLOOK, glassLook(), x, y, w, 30); y += 38 + 4;
+        add(K_GHOST, x, y, w, 26, I_FINE, 0, g_fine ? L"Hide Fine-Tuning" : L"Fine-Tune"); y += 26 + 8;
+        if (g_fine) {
+            slider(L"Blur", I_GBLUR, C.glassBlur, 0, 100, L"%", x, w);
+            slider(L"Darkness", I_GDARK, C.glassDark, 0, 85, L"%", x, w);
         }
-        rule(g_open == S_DOCK);
-        if (mon.size() > 1) {
-            if (part(S_SCREENS, L"Screens", std::to_wstring(used) + L" of " + std::to_wstring(mon.size()) + L" on")) {  // a small map of them, as they stand
-                RECT all = {};
-                for (HMONITOR m : mon) { MONITORINFO mi = { sizeof mi }; GetMonitorInfoW(m, &mi); UnionRect(&all, &all, &mi.rcMonitor); }
-                const float k = min(w / (all.right - all.left), 110.f / (all.bottom - all.top)), left = x + (w - k * (all.right - all.left)) / 2;
-                add(K_LABEL, x, y, w, 17, 0, 0, L"Use Portable Desktop On"); y += 23;
-                for (HMONITOR m : mon) {
-                    MONITORINFO mi = { sizeof mi };
-                    GetMonitorInfoW(m, &mi);
-                    const RECT& r = mi.rcMonitor;
-                    int n = 0;
-                    for (uint32_t b = screenBit(m); b; b >>= 1) n++;
-                    add(K_CORNER, left + (r.left - all.left) * k + 2, y + (r.top - all.top) * k + 2, (r.right - r.left) * k - 4, (r.bottom - r.top) * k - 4, m == home ? I_NONE : I_SCREEN, (int)screenBit(m), L"Screen " + std::to_wstring(n), m == home || (C.dockScreens & screenBit(m)));
-                }
-                y += (all.bottom - all.top) * k + 8;
-                detail(C.dockHide ? L"Click a screen to turn it on or off. Blue is on. The dock comes to the screen where you push the mouse against the bottom edge." : L"Click a screen to turn it on or off. Blue is on. Every blue screen has its own dock.", x, w);
-            }
-            rule(g_open == S_SCREENS);
-        }
+        slider(L"Text Shadow", I_TSHADOW, C.textShadow, 0, 100, L"%", x, w); y += 2;
+        add(K_LABEL, x, y, w, 17, 0, 0, L"Text Size"); y += 23;
+        seg({ L"Small", L"Normal", L"Large" }, I_TSIZE, C.textSize < 100 ? 0 : C.textSize == 100 ? 1 : 2, x, y, w, 26); y += 34 + 12;
+        add(K_LABEL, x, y, w, 17, 0, 0, L"Text Weight"); y += 23;
+        seg({ L"Normal", L"Medium", L"Bold" }, I_TWEIGHT, C.textWeight < 100 ? 0 : C.textWeight < 200 ? 1 : 2, x, y, w, 26); y += 34;
     }
+    rule(g_open == S_GLASS);
     if (part(S_BACK, L"Background", THEMES[C.theme])) {
         if (g_pages.size() > 1) { y -= 4; detail(L"For \"" + g_pages[g_page].name + L"\". Every desktop has its own background and clock color.", x, w); y += 10; }
         seg({ L"Dark", L"Light", L"Wallpaper", L"Album Art" }, I_THEME, C.theme, x, y, w, 30); y += 38;
@@ -1336,6 +1307,75 @@ static void buildItems() {
         toggle(L"Show Date", I_DATE, C.date, 0);
     }
     rule(g_open == S_CLOCK);
+    y += 16;
+    add(K_GROUP, x, y, w, 16, 0, 0, L"Desktop"); y += 20;
+    if (g_desk) {
+        std::vector<HMONITOR> mon;
+        EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM l) -> BOOL { ((std::vector<HMONITOR>*)l)->push_back(m); return TRUE; }, (LPARAM)&mon);
+        const HMONITOR home = MonitorFromWindow(W, MONITOR_DEFAULTTONEAREST);
+        int used = 0;
+        for (HMONITOR m : mon) used += m == home || (C.dockScreens & screenBit(m));
+        if (part(S_DOCK, L"Dock", dockModeName(dockMode()))) {
+            seg({ dockModeName(0), dockModeName(1), dockModeName(2) }, I_DPIN, dockMode(), x, y, w, 30); y += 38 + 8;
+            detail(C.dockHide ? L"Makes way for your apps. Push the mouse against the bottom edge of the screen to bring it back." : C.dockBar ? L"Always in view, as a sheet of glass across the screen. Your apps end above it, so nothing is covered." : L"Always in view, and keeps its rounded shape. Maximized apps end above it, and the space beside it takes their color.", x, w); y += 14;
+            if (C.dockHide || !C.dockBar) slider(L"Size of the Dock", I_DSIZE, C.dockSize, 24, 72, L"px", x, w);
+            else slider(L"Size of the Full Bar", I_PSIZE, C.dockPin, 24, 72, L"px", x, w);
+            toggle(L"Enlarge Icons Under the Mouse", I_DMAG, C.magnify, 8);
+            toggle(L"Windows Key Opens This Start", I_WIN, C.winKey, C.dockHide ? 14.f : 8.f);
+            if (!C.dockHide) {  // a pinned dock has the time in view already
+                const bool on = (C.isle & ISLE_ALERTS) != 0;
+                add(K_TOGGLE, x, y, w, 19, I_ISLE, C.isle ^ ISLE_ALERTS, L"Show New Alerts in a Corner", on); y += on ? 27 : 19;
+            } else {
+                add(K_LABEL, x, y, w, 17, 0, 0, L"In the Corner While the Dock Is Hidden"); y += 23;
+                seg({ L"Nothing", L"Clock", L"Alerts", L"Both" }, I_ISLE, C.isle, x, y, w, 26); y += C.isle ? 42 : 34;
+            }
+            if (C.dockHide ? C.isle != 0 : (C.isle & ISLE_ALERTS) != 0) {
+                static const wchar_t* CN[] = { L"Top Left", L"Top Right", L"Bottom Left", L"Bottom Right" };
+                for (int i = 0; i < 4; i++) add(K_CORNER, x + (i % 2) * ((w - 6) / 2 + 6), y + (i / 2) * 38, (w - 6) / 2, 32, I_ISLEAT, i, CN[i], C.isleCorner == i);
+                y += 70 + 8;
+                detail((C.isle & ISLE_ALERTS) && !C.notif ? L"To get alerts, also turn on Show Windows Notifications." : L"Moves aside when the mouse comes near. Never shows over full screen games and videos.", x, w);
+            }
+        }
+        rule(g_open == S_DOCK);
+        if (mon.size() > 1) {
+            if (part(S_SCREENS, L"Screens", std::to_wstring(used) + L" of " + std::to_wstring(mon.size()) + L" on")) {  // a small map of them, as they stand
+                RECT all = {};
+                for (HMONITOR m : mon) { MONITORINFO mi = { sizeof mi }; GetMonitorInfoW(m, &mi); UnionRect(&all, &all, &mi.rcMonitor); }
+                const float k = min(w / (all.right - all.left), 110.f / (all.bottom - all.top)), left = x + (w - k * (all.right - all.left)) / 2;
+                add(K_LABEL, x, y, w, 17, 0, 0, L"Use Portable Desktop On"); y += 23;
+                for (HMONITOR m : mon) {
+                    MONITORINFO mi = { sizeof mi };
+                    GetMonitorInfoW(m, &mi);
+                    const RECT& r = mi.rcMonitor;
+                    int n = 0;
+                    for (uint32_t b = screenBit(m); b; b >>= 1) n++;
+                    add(K_CORNER, left + (r.left - all.left) * k + 2, y + (r.top - all.top) * k + 2, (r.right - r.left) * k - 4, (r.bottom - r.top) * k - 4, m == home ? I_NONE : I_SCREEN, (int)screenBit(m), L"Screen " + std::to_wstring(n), m == home || (C.dockScreens & screenBit(m)));
+                }
+                y += (all.bottom - all.top) * k + 8;
+                detail(C.dockHide ? L"Click a screen to turn it on or off. Blue is on. The dock comes to the screen where you push the mouse against the bottom edge." : L"Click a screen to turn it on or off. Blue is on. Every blue screen has its own dock.", x, w);
+            }
+            rule(g_open == S_SCREENS);
+        }
+    }
+    if (part(S_LINKS, L"Shortcuts and Desktops", std::to_wstring(g_pages.size()) + (g_pages.size() == 1 ? L" desktop" : L" desktops"))) {
+        detail(L"Drag shortcuts, files or folders into this window, or add them here. Right-click the background for more.", x, w); y += 12;
+        add(K_BUTTON, x, y, (w - 8) / 2, 32, I_IMPORT, 0, L"From Windows Desktop");
+        add(K_BUTTON, x + (w + 8) / 2, y, (w - 8) / 2, 32, I_ADDFILE, 0, L"Choose Files..."); y += 32 + 8;
+        if (g_pages.size() < MAX_PAGES) { add(K_BUTTON, x, y, w, 32, I_NEWDESK, 0, L"New Desktop"); y += 32; }
+    }
+    rule(g_open == S_LINKS);
+    if (part(S_DESK, L"Full Screen and Startup", C.desk ? L"Desktop Mode" : L"Clock Only")) {
+        toggle(L"Desktop Mode in Full Screen", I_DESK, C.desk, 8);
+        detail(g_desk ? L"The dock and your screens have their own parts above." : L"Full screen becomes your desktop: a dock with your pinned and open apps replaces the Windows taskbar.", x, w); y += 12;
+        toggle(L"Start with Windows", I_BOOT, g_boot, 8);
+        toggle(L"Start in Full Screen", I_FS, C.startFs, 8);
+        toggle(L"Hide Buttons When the Mouse Rests", I_HIDE, C.autohide, 8);
+        toggle(L"Keep Screen Awake", I_AWAKE, C.awake, 0);
+        if (C.desk) { y += 14; add(K_BUTTON, x, y, w, 32, I_GO, 0, g_desk ? L"Back to Windows Desktop" : L"Open Desktop Mode"); y += 32; }
+    }
+    rule(g_open == S_DESK);
+    y += 16;
+    add(K_GROUP, x, y, w, 16, 0, 0, L"Extras"); y += 20;
     if (part(S_MEDIA, L"Music and Visualizer", SHOW[C.media])) {
         detail(!watch ? L"Turned off" : !g_media.active ? L"Play something in Spotify, a browser or another app and it will show up here." :
                g_media.artist.empty() ? g_media.title : g_media.title + L" \x2022 " + g_media.artist, x, w); y += 12;
@@ -1357,7 +1397,8 @@ static void buildItems() {
     rule(g_open == S_MEDIA);
     if (part(S_NOTIF, L"Notifications", !C.notif ? L"Off" : ok ? L"On" : L"Unavailable")) {
         detail(st, x, w); y += 12;
-        toggle(L"Show Windows Notifications", I_NOTIF, C.notif, 12);
+        toggle(L"Show Windows Notifications", I_NOTIF, C.notif, C.notif ? 12.f : 0.f);
+        if (C.notif) {
         add(K_LABEL, x, y, w, 17, 0, 0, L"Show Them In"); y += 23;
         static const wchar_t* CN[] = { L"Top Left", L"Top Right", L"Bottom Left", L"Bottom Right" };
         for (int i = 0; i < 4; i++) add(K_CORNER, x + (i % 2) * ((w - 6) / 2 + 6), y + (i / 2) * 38, (w - 6) / 2, 32, I_CORNER, i, CN[i], C.corner == i);
@@ -1368,6 +1409,7 @@ static void buildItems() {
         add(K_BUTTON, x, y, (w - 8) / 2, 32, I_REAL, 0, g_busyTest ? L"Sending..." : L"Send a Test");
         add(K_BUTTON, x + (w + 8) / 2, y, (w - 8) / 2, 32, I_LAST, 0, L"Show the Latest"); y += 32 + 12;
         add(K_GHOST, x, y, w, 28, I_MOCK, 0, L"Show an Example"); y += 28;
+        }
     }
     rule(g_open == S_NOTIF);
     if (part(S_TOOLS, L"Timer, Focus and Alarm", L"Volume " + std::to_wstring(C.volume) + L"%")) {
@@ -1377,23 +1419,6 @@ static void buildItems() {
         slider(L"Long Break, After 4 Focus Rounds", I_LONG, C.longMin, 5, 60, L" min", x, w); y -= 10;
     }
     rule(g_open == S_TOOLS);
-    if (part(S_LINKS, L"Shortcuts and Desktops", std::to_wstring(g_pages.size()) + (g_pages.size() == 1 ? L" desktop" : L" desktops"))) {
-        detail(L"Drag shortcuts, files or folders into this window, or add them here. Right-click the background for more.", x, w); y += 12;
-        add(K_BUTTON, x, y, (w - 8) / 2, 32, I_IMPORT, 0, L"From Windows Desktop");
-        add(K_BUTTON, x + (w + 8) / 2, y, (w - 8) / 2, 32, I_ADDFILE, 0, L"Choose Files..."); y += 32 + 8;
-        if (g_pages.size() < MAX_PAGES) { add(K_BUTTON, x, y, w, 32, I_NEWDESK, 0, L"New Desktop"); y += 32; }
-    }
-    rule(g_open == S_LINKS);
-    if (part(S_DESK, L"Full Screen and Startup", C.desk ? L"Desktop Mode" : L"Clock Only")) {
-        toggle(L"Desktop Mode in Full Screen", I_DESK, C.desk, 8);
-        detail(g_desk ? L"The dock and your screens have their own parts at the top." : L"Full screen becomes your desktop: a dock with your pinned and open apps replaces the Windows taskbar.", x, w); y += 12;
-        toggle(L"Start with Windows", I_BOOT, g_boot, 8);
-        toggle(L"Start in Full Screen", I_FS, C.startFs, 8);
-        toggle(L"Hide Buttons When the Mouse Rests", I_HIDE, C.autohide, 8);
-        toggle(L"Keep Screen Awake", I_AWAKE, C.awake, 0);
-        if (C.desk) { y += 14; add(K_BUTTON, x, y, w, 32, I_GO, 0, g_desk ? L"Back to Windows Desktop" : L"Open Desktop Mode"); y += 32; }
-    }
-    rule(g_open == S_DESK);
     y += 12;
     const wstr news = updateText();
     if (updateWaiting()) {
@@ -1469,6 +1494,8 @@ static void drawDrawer(Surf& s) {
     buildItems();
     g_scroll = max(0.f, min(maxScroll(), g_scroll));
     drawerGlass(s, X, DW);
+    const float noShade = s.shade;
+    s.shade = look() == LIGHT ? 0 : glassInk(false);
     TextOpt o;
     o.size = 15; o.weight = 600;
     text(s, g_import ? L"Add Shortcuts" : L"Settings", X + 17, 12 + 18, 200, fg(), o);
@@ -1543,6 +1570,32 @@ static void drawDrawer(Surf& s) {
             text(s, it.text, it.x + it.w - w, it.y + 2.3f, w, { c, 1 }, t);
             break;
         }
+        case K_GROUP: t.size = 11; t.weight = 700; text(s, it.text, it.x, it.y, it.w, muted(), t); break;
+        case K_SAMPLE: {               // the chosen glass and text over something bright and something dark
+            Surf b;
+            b.alloc((int)(it.x * S), (int)(it.y * S), (int)(it.w * S), (int)(it.h * S));
+            if (!b.p) break;
+            for (int v = 0; v < b.h; v++) for (int u = 0; u < b.w; u++) {
+                const float q = (float)u / b.w, e = ((u / max(1, (int)(9 * S)) + v / max(1, (int)(9 * S))) & 1) * 26.f, l = (q < .5f ? 250 : 70) - e;
+                b.p[(size_t)v * b.w + u] = 0xFF000000 | (uint32_t)l << 16 | (uint32_t)min(255.f, l + 2) << 8 | (uint32_t)min(255.f, l + 5);
+            }
+            blurColor(b, (int)(C.glassBlur * .14f * S));
+            Surf g;
+            g.alloc(b.x, b.y, b.w, b.h);
+            glassSmoke(g, it.x, it.y, it.w, it.h, 14, glassDark());
+            blit(b, g, b.x, b.y, 1);
+            g.release();
+            roundCorners(b, 14);
+            b.shade = glassInk();
+            for (int i = 0; i < 2; i++) {
+                const float at = it.x + 14 + i * it.w / 2;
+                t.size = 13; t.weight = 600; text(b, i ? L"On Dark" : L"On Bright", at, it.y + 13, it.w / 2 - 20, { 0xFFFFFF, 1 }, t);
+                t.size = 11; t.weight = 500; text(b, L"Small gray text", at, it.y + 32, it.w / 2 - 20, { 0xFFFFFF, .72f }, t);
+            }
+            blit(s, b, b.x, b.y, 1);
+            b.release();
+            break;
+        }
         case K_RULE: fillRect(s, it.x, it.y, it.w, 1, T().border); break;
         case K_SECT: {
             if (hov) roundRect(s, it.x, it.y + 2, it.w, it.h - 4, 9, T().hover);
@@ -1557,6 +1610,7 @@ static void drawDrawer(Surf& s) {
     float ty, th;
     if (scrollThumb(ty, th)) roundRect(s, X + DW - 8, ty + 2, 4, th - 6, 2, { T().fg, g_dragBar >= 0 ? .4f : .22f });
     s.unclip();
+    s.shade = noShade;
 }
 
 // ================================================================ painting
@@ -1609,7 +1663,8 @@ static void paint() {
 
 // ================================================================ behaviour
 int dockMode() { return C.dockHide ? 0 : C.dockBar ? 2 : 1; }
-static void applyDock() { glassTone(C.glassBlur, C.glassDark); dockLook(C.dockHide || !C.dockBar ? C.dockSize : C.dockPin, C.magnify != 0, C.dockHide != 0, C.dockBar != 0, (uint32_t)C.dockScreens); islandLook(C.isle, C.isleCorner); dockWinKey(C.winKey != 0); }
+static void applyText() { glassText(C.textShadow); textLook(C.textSize, C.textWeight); }
+static void applyDock() { glassTone(C.glassBlur, C.glassDark); applyText(); dockLook(C.dockHide || !C.dockBar ? C.dockSize : C.dockPin, C.magnify != 0, C.dockHide != 0, C.dockBar != 0, (uint32_t)C.dockScreens); islandLook(C.isle, C.isleCorner); dockWinKey(C.winKey != 0); }
 // The settings list the screens besides that of the desktop. When it starts on another one, the one it was on takes its place in the list:
 // the same screens stay in use.
 static void keepScreens() {
@@ -2565,7 +2620,7 @@ static void slideTo(const Item& it, float mx, bool done) {
     int v = it.lo + (int)roundf(p * (it.hi - it.lo));
     if (it.id == I_SIZE) v &= ~1;
     int* t = it.id == I_SIZE ? &C.size : it.id == I_DIM ? &C.dim : it.id == I_BLUR ? &C.blur : it.id == I_CDIM ? &C.coverDim : it.id == I_CBLUR ? &C.coverBlur : it.id == I_MSIZE ? &C.mediaSize : it.id == I_VISH ? &C.visHeight :
-             it.id == I_VOL ? &C.volume : it.id == I_FOCUS ? &C.focusMin : it.id == I_BREAK ? &C.breakMin : it.id == I_LONG ? &C.longMin : it.id == I_DSIZE ? &C.dockSize : it.id == I_PSIZE ? &C.dockPin : it.id == I_GBLUR ? &C.glassBlur : it.id == I_GDARK ? &C.glassDark : &C.maxVisible;
+             it.id == I_VOL ? &C.volume : it.id == I_FOCUS ? &C.focusMin : it.id == I_BREAK ? &C.breakMin : it.id == I_LONG ? &C.longMin : it.id == I_DSIZE ? &C.dockSize : it.id == I_PSIZE ? &C.dockPin : it.id == I_GBLUR ? &C.glassBlur : it.id == I_GDARK ? &C.glassDark : it.id == I_TSHADOW ? &C.textShadow : &C.maxVisible;
     bool ch_ = *t != v;
     *t = v;
     if (ch_ && it.id == I_SIZE) updateClock(true);
@@ -2573,6 +2628,7 @@ static void slideTo(const Item& it, float mx, bool done) {
     if (ch_ && (it.id == I_VISH || it.id == I_DIM || it.id == I_CDIM)) invalidateAll();
     if (ch_ && (it.id == I_FOCUS || it.id == I_BREAK || it.id == I_LONG)) { toolLengths(C.focusMin, C.breakMin, C.longMin); if (g_view == V_FOCUS) updateClock(true); }
     if (ch_ && (it.id == I_GBLUR || it.id == I_GDARK)) { glassTone(C.glassBlur, C.glassDark); dockGlass(); }
+    if (ch_ && it.id == I_TSHADOW) { applyText(); dockGlass(); }
     if (it.id == I_DSIZE || it.id == I_PSIZE) {
         if (ch_ && (it.id == I_DSIZE) == (C.dockHide || !C.dockBar)) dockTry(v);  // the other one is not in use now
         if (done) { applyDock(); onResize(); }
@@ -2645,6 +2701,10 @@ static void act(Item it) {  // by value: the list is rebuilt while handling
     case I_HIDE: C.autohide ^= 1; break;
     case I_AWAKE: C.awake ^= 1; applyAwake(); break;
     case I_DESK: C.desk ^= 1; saveConfig(); if (g_fs) { setFullscreen(false); setFullscreen(true); if (!g_drawer) { setDrawer(true); openPart(S_DESK); } } invalidateAll(); return;
+    case I_FINE: g_fine = !g_fine; invalidateDrawer(); return;
+    case I_GLOOK: C.glassBlur = GLASS[it.arg].blur; C.glassDark = GLASS[it.arg].dark; glassTone(C.glassBlur, C.glassDark); dockGlass(); break;
+    case I_TSIZE: C.textSize = it.arg == 0 ? 92 : it.arg == 1 ? 100 : 110; applyText(); dockGlass(); break;
+    case I_TWEIGHT: C.textWeight = it.arg * 100; applyText(); dockGlass(); break;
     case I_SECT: openPart(it.arg); return;
     case I_SCREEN: PostMessageW(W, WM_APP_DOCK, DK_SCREENS, C.dockScreens ^ it.arg); return;
     case I_DPIN: if (it.arg != dockMode()) PostMessageW(W, WM_APP_DOCK, DK_PIN, 1 + it.arg); return;
@@ -2661,8 +2721,8 @@ static void act(Item it) {  // by value: the list is rebuilt while handling
     case I_RESET: {  // the dock has its own menu and stays as it is
         const Config old = C;
         C = Config();
-        C.desk = old.desk; C.dockSize = old.dockSize; C.dockPin = old.dockPin; C.magnify = old.magnify; C.dockHide = old.dockHide; C.dockBar = old.dockBar; C.dockScreens = old.dockScreens; C.dockHome = old.dockHome; C.isle = old.isle; C.isleCorner = old.isleCorner; C.winKey = old.winKey; C.glassBlur = old.glassBlur; C.glassDark = old.glassDark;
-        iconSizes(); redrawItems(); placeItems(); toolLengths(C.focusMin, C.breakMin, C.longMin); clearCards(); applyAwake(); applyNotif(); applyMedia(); saveConfig(); refresh(true); return;
+        C.desk = old.desk; C.dockSize = old.dockSize; C.dockPin = old.dockPin; C.magnify = old.magnify; C.dockHide = old.dockHide; C.dockBar = old.dockBar; C.dockScreens = old.dockScreens; C.dockHome = old.dockHome; C.isle = old.isle; C.isleCorner = old.isleCorner; C.winKey = old.winKey; C.glassBlur = old.glassBlur; C.glassDark = old.glassDark; C.textShadow = old.textShadow; C.textSize = old.textSize; C.textWeight = old.textWeight;
+        applyText(); dockGlass(); iconSizes(); redrawItems(); placeItems(); toolLengths(C.focusMin, C.breakMin, C.longMin); clearCards(); applyAwake(); applyNotif(); applyMedia(); saveConfig(); refresh(true); return;
     }
     default: return;
     }
@@ -2858,6 +2918,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_desk && (w & 0xFFF0) == SC_CLOSE) { dockAsk(); return 0; }  // Alt+F4
         break;
     case WM_APP_UPDATE: if (updateDone(l)) { DestroyWindow(h); return 0; } if (g_drawer) invalidateDrawer(); return 0;
+    case WM_APP_SHOWIN: {
+        Shown* s = (Shown*)l;
+        POINT p; GetCursorPos(&p);
+        filesReveal(p, s->dir, s->name);
+        if (filesWnd()) PostMessageW(s->from, WM_CLOSE, 0, 0); else catchShow(s->from);  // closed only once ours is there
+        delete s;
+        return 0;
+    }
     case WM_APP_DOCK:
         if (w == DK_FULL && !g_desk) { C.desk = 1; if (g_fs) setDesk(true); else setFullscreen(true); return 0; }
         if (!g_desk) return 0;
@@ -2876,7 +2944,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (w == DK_TOP || w == DK_LOW) deskLayer(w == DK_TOP);
         if (g_drawer && w >= DK_MAGNIFY) invalidateDrawer();
         return 0;
-    case WM_ENDSESSION: if (w) dockLeave(); return 0;
+    case WM_ENDSESSION: if (w) { catchStop(); dockLeave(); } return 0;
     case WM_ENTERSIZEMOVE: g_sizing = true; closeList(); return 0;
     case WM_EXITSIZEMOVE: g_sizing = false; if (g_wall.p && (g_wall.w != cw || g_wall.h != ch)) { buildWall(); invalidateAll(); } return 0;
     case WM_GETMINMAXINFO: if (!g_fs) { ((MINMAXINFO*)l)->ptMinTrackSize.x = (int)(640 * S); ((MINMAXINFO*)l)->ptMinTrackSize.y = (int)(420 * S); } return 0;
@@ -3061,7 +3129,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_TOAST: { Toast* t = (Toast*)l; showToast(*t); delete t; return 0; }
     case WM_APP_MEDIA: { Media* t = (Media*)l; onMedia(*t); delete t; return 0; }
     case WM_APP_STATUS: if (w == 1) note(L"No toast notifications found in Windows Notification Center."); else if (g_drawer) invalidateDrawer(); return 0;
-    case WM_DESTROY: g_desk = false; dockLeave(); coverScreens(false); toolSound(false, 0); closeList(); removeTray(); audioStop(); mediaStop(); notifyStop(); PostQuitMessage(0); return 0;
+    case WM_DESTROY: catchStop(); g_desk = false; dockLeave(); coverScreens(false); toolSound(false, 0); closeList(); removeTray(); audioStop(); mediaStop(); notifyStop(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -3120,6 +3188,7 @@ static LONG WINAPI onCrash(EXCEPTION_POINTERS* e) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     if (const wchar_t* g = wcsstr(args, L"--guard ")) return dockGuard(wcstoul(g + 8, 0, 10), env(L"APPDATA") + L"\\PortableDesktop");
+    if (!wcscmp(args, L"--menus")) return shellServe();    // the menus of other apps, see shell.cpp
     if (wcsstr(args, L"--probe")) return 0;                // the version before this one asks if it runs
     if (wcsstr(args, L"--location-on")) return panelLocationOn();  // with administrator rights, see placeThread()
     const bool desktop = wcsstr(args, L"--desktop") != 0;  // started together with Windows
@@ -3164,6 +3233,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     W = CreateWindowExW(0, c.lpszClassName, L"Portable Desktop", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, mi.rcWork.left, mi.rcWork.top, 640, 420, 0, 0, inst, 0);
     if (!W) return 1;
     trace("window created");
+    catchStart(W, WM_APP_SHOWIN);
+    catchStart(W, WM_APP_SHOWIN);
     S = GetDpiForWindow(W) / 96.f;
     int aw = mi.rcWork.right - mi.rcWork.left, ah = mi.rcWork.bottom - mi.rcWork.top, ww = min(aw, (int)(1200 * S)), wh = min(ah, (int)(760 * S));
     applyFrame();

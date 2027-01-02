@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <wincodec.h>
 #include <algorithm>
 using std::min; using std::max;
 
@@ -219,9 +220,10 @@ void deskReveal(const wstr& path) {
 }
 
 // ================================================================ icons, on a background thread that ends when the list is empty
-struct IconJob { HWND to; int id, size; wstr file; int tries = 0; };
+struct IconJob { HWND to; int id, size; wstr file; int kind = 0, tries = 0; };
 static SRWLOCK g_lock = SRWLOCK_INIT;
-static std::vector<IconJob> g_jobs;
+static std::vector<IconJob> g_jobs, g_peeks;  // g_peeks = pictures of what is in files: several threads, as each one takes a while
+static int g_peekers;
 static bool g_working;
 
 // Windows puts an icon that has no large version into a thin gray frame, as soon as it is asked for more than 48.
@@ -245,24 +247,24 @@ static void enlarge(const Surf& p, Surf& out, int n) {
         out.p[(size_t)y * n + x] = o;
     }
 }
-static bool draw(IShellItemImageFactory* f, int size, Surf& out);
-static bool picture(const wstr& file, int size, Surf& out) {
+static bool draw(IShellItemImageFactory* f, int size, Surf& out, bool inside = false, int how = 0);
+static bool picture(const wstr& file, int size, Surf& out, bool inside = false, int how = 0) {
     static const GUID IID_Factory = { 0xbcc18b79, 0xba16, 0x442f, { 0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b } };  // IShellItemImageFactory
     auto parse = SYS("shell32.dll", SHCreateItemFromParsingName);
     IShellItemImageFactory* f = 0;
     if (!parse || FAILED(parse(file.c_str(), 0, IID_Factory, (void**)&f)) || !f) return false;
-    const bool ok = draw(f, size, out);
+    const bool ok = draw(f, size, out, inside, how);
     f->Release();
-    if (ok && framed(out)) {
+    if (ok && !inside && framed(out)) {
         Surf p;
         if (picture(file, 48, p)) { out.release(); enlarge(p, out, size); p.release(); }
     }
     return ok && out.p;
 }
-static bool draw(IShellItemImageFactory* f, int size, Surf& out) {
+static bool draw(IShellItemImageFactory* f, int size, Surf& out, bool inside, int how) {
     HBITMAP b = 0;
     SIZE z = { size, size };
-    HRESULT hr = f->GetImage(z, (SIIGBF)(SIIGBF_ICONONLY | 0x100 /*SIIGBF_SCALEUP: no small icon in a frame*/), &b);
+    HRESULT hr = f->GetImage(z, inside ? (SIIGBF)(SIIGBF_THUMBNAILONLY | how) : (SIIGBF)(SIIGBF_ICONONLY | 0x100 /*SIIGBF_SCALEUP: no small icon in a frame*/), &b);
     if (FAILED(hr) || !b) return false;
     BITMAP m = {};
     GetObjectW(b, sizeof m, &m);
@@ -308,8 +310,58 @@ static bool blank(const Surf& p) {
     return same;
 }
 enum { ICON_FAILED, ICON_OK, ICON_NONE };
+// A photo made small right here: Windows lets only one thread at a time do that, and takes longer for it.
+static bool photo(const wstr& file, int size, Surf& out) {
+    const wstr e = file.substr(min(file.size(), file.rfind(L'.')));
+    bool known = false;
+    for (const wchar_t* k : { L".jpg", L".jpeg", L".jfif", L".png", L".bmp", L".gif", L".tif", L".tiff", L".webp" }) known |= !_wcsicmp(e.c_str(), k);
+    if (!known) return false;
+    IWICImagingFactory* wic = 0;
+    if (FAILED(SYS("ole32.dll", CoCreateInstance)(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory, (void**)&wic)) || !wic) return false;
+    IWICBitmapDecoder* dec = 0; IWICBitmapFrameDecode* fr = 0; IWICBitmapScaler* sc = 0; IWICFormatConverter* cv = 0; IWICMetadataQueryReader* q = 0;
+    UINT iw = 0, ih = 0;
+    int turn = 1;                      // how the camera was held
+    bool ok = false;
+    if (SUCCEEDED(wic->CreateDecoderFromFilename(file.c_str(), 0, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) && SUCCEEDED(dec->GetFrame(0, &fr)) && SUCCEEDED(fr->GetSize(&iw, &ih)) && iw && ih) {
+        if (SUCCEEDED(fr->GetMetadataQueryReader(&q)) && q) {
+            for (const wchar_t* k : { L"/app1/ifd/{ushort=274}", L"/ifd/{ushort=274}" }) {
+                PROPVARIANT v = {};
+                if (SUCCEEDED(q->GetMetadataByName(k, &v))) { if (v.vt == VT_UI2 && v.uiVal >= 1 && v.uiVal <= 8) turn = v.uiVal; if (v.vt != VT_UI2) SYS("ole32.dll", PropVariantClear)(&v); }
+            }
+            q->Release();
+        }
+        const double k = min(1., min((double)size / iw, (double)size / ih));
+        const int w = max(1, (int)(iw * k + .5)), h = max(1, (int)(ih * k + .5));
+        std::vector<uint32_t> px((size_t)w * h);
+        if (SUCCEEDED(wic->CreateBitmapScaler(&sc)) && SUCCEEDED(sc->Initialize(fr, w, h, WICBitmapInterpolationModeFant)) && SUCCEEDED(wic->CreateFormatConverter(&cv)) &&
+            SUCCEEDED(cv->Initialize(sc, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, 0, 0, WICBitmapPaletteTypeCustom)) && SUCCEEDED(cv->CopyPixels(0, w * 4, (UINT)(px.size() * 4), (BYTE*)px.data()))) {
+            out.alloc(0, 0, size, size);
+            const bool side = turn > 4;
+            const int W = side ? h : w, H = side ? w : h, ox = (size - W) / 2, oy = (size - H) / 2;
+            if (out.p) for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                int u = side ? y : x, v = side ? x : y;
+                if (turn == 2 || turn == 3 || turn == 7 || turn == 8) u = w - 1 - u;
+                if (turn == 3 || turn == 4 || turn == 6 || turn == 7) v = h - 1 - v;
+                out.p[(size_t)(y + oy) * size + x + ox] = px[(size_t)v * w + u];
+            }
+            ok = out.p != 0;
+        }
+    }
+    if (cv) cv->Release();
+    if (sc) sc->Release();
+    if (fr) fr->Release();
+    if (dec) dec->Release();
+    wic->Release();
+    return ok;
+}
 static int loadIcon(const IconJob& j, Surf& out) {
-    if (!picture(j.file, j.size, out)) return ICON_FAILED;
+    if (j.kind == 2) {                 // what Windows still has, then the quick way, then whatever Windows can do
+        if (picture(j.file, j.size, out, true, SIIGBF_INCACHEONLY)) return ICON_OK;
+        out.release();
+        if (!photo(j.file, j.size, out) && !picture(j.file, j.size, out, true)) out.release();
+        return ICON_OK;
+    }
+    if (!picture(j.file, j.size, out)) { if (!j.kind) return ICON_FAILED; out.release(); return ICON_OK; }
     const bool app = !j.file.compare(0, 6, L"shell:");
     if ((!app && !isLink(j.file)) || !blank(out)) return ICON_OK;
     const wstr to = deskTarget(j.file);  // the program itself may still have one
@@ -342,9 +394,34 @@ static DWORD WINAPI iconThread(void*) {
     return 0;
 }
 
-void deskAskIcon(HWND to, int id, const wstr& file, int size) {
+static DWORD WINAPI peekThread(void*) {
+    SYS("ole32.dll", CoInitializeEx)(0, COINIT_APARTMENTTHREADED);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        AcquireSRWLockExclusive(&g_lock);
+        if (g_peeks.empty()) { g_peekers--; ReleaseSRWLockExclusive(&g_lock); break; }
+        const IconJob j = g_peeks.front();
+        g_peeks.erase(g_peeks.begin());
+        ReleaseSRWLockExclusive(&g_lock);
+        if (!IsWindow(j.to)) continue;
+        DeskIcon* r = new DeskIcon{ j.id, j.size, Surf() };
+        loadIcon(j, r->img);
+        if (!PostMessageW(j.to, WM_APP_ICON, 0, (LPARAM)r)) { r->img.release(); delete r; }
+    }
+    SYS("ole32.dll", CoUninitialize)();
+    return 0;
+}
+
+void deskAskIcon(HWND to, int id, const wstr& file, int size, int kind) {
     AcquireSRWLockExclusive(&g_lock);
-    g_jobs.push_back({ to, id, size, file });
+    if (kind == 2) {
+        static const int most = [] { SYSTEM_INFO i; GetSystemInfo(&i); return max(2, min(6, (int)i.dwNumberOfProcessors / 2)); }();
+        g_peeks.push_back({ to, id, size, file, kind });
+        if (g_peekers < most) if (HANDLE h = CreateThread(0, 0, peekThread, 0, 0, 0)) { g_peekers++; CloseHandle(h); }
+        ReleaseSRWLockExclusive(&g_lock);
+        return;
+    }
+    g_jobs.push_back({ to, id, size, file, kind });
     if (!g_working) {
         HANDLE h = CreateThread(0, 0, iconThread, 0, 0, 0);
         g_working = h != 0;

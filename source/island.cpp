@@ -60,7 +60,7 @@ static void draw(Isle& i) {
     if (!s.p || pw > s.w || ph > s.h) return;
     GdiFlush();
     memset(s.p, 0, (size_t)s.w * s.h * 4);
-    s.shade = .34f;
+    s.shade = glassInk(false);
     softShadow(s, e, e + 2, w, h, round, 9, .26f);
     glassSmoke(s, e, e, w, h, round, .70f + .14f * g);
     const float low = max(0.f, 1 - g * 2.4f), high = max(0.f, g * 2 - 1);

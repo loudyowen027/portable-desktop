@@ -227,7 +227,7 @@ static wstr taskSize(double b) {
 static wstr taskPart(float p) { wchar_t t[20]; swprintf(t, 20, p >= 99.95f || p == 0 ? L"%.0f%%" : L"%.1f%%", p); return t; }
 
 struct TaskWin : Pane {
-    enum { T_MOVE = 1, T_TAB, T_CLOSE, T_ROW, T_SORT, T_END, T_WINDOWS, T_BOOT, T_KIND, T_CLEAR, T_TYPE, T_GLASS, T_EDGE };
+    enum { T_MOVE = 1, T_TAB, T_CLOSE, T_ROW, T_SORT, T_END, T_WINDOWS, T_BOOT, T_KIND, T_CLEAR, T_TYPE, T_GLASS, T_EDGE, T_LOOK };
     static constexpr float MINW = 720, MINH = 460;
     int shown() const { return (int)((h - 180) / 34); }  // rows there is room for
     TaskShot d;
@@ -236,7 +236,8 @@ struct TaskWin : Pane {
     std::vector<wstr> asked;
     Field box;                         // the search
     wstr &find = box.t, chosen, sure, note, file;
-    float wide = 760, high = 560, clear = .12f;  // as the user left it; clear 0..1 = how much is seen through it
+    float wide = 760, high = 560, clear = .05f;  // as the user left it; clear 0..1 = how much is seen through it
+    bool slider = false;               // that is only there when it was asked for
     bool again = false;                // it only gets another size
     RECT want = {};
     int edge = 0;
@@ -252,18 +253,18 @@ struct TaskWin : Pane {
         GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi);
         const float W = max(MINW, min(wide, (mi.rcWork.right - mi.rcWork.left) / S - 24)), H = max(MINH, min(high, (mi.rcWork.bottom - mi.rcWork.top) / S - 24));
         solid = .97f * (1 - clear);
-        box.clear(); box.on = false; edge = 0; chosen.clear(); sure.clear(); note.clear(); top = spin = 0; moving = false;
+        box.clear(); box.on = false; edge = 0; chosen.clear(); sure.clear(); note.clear(); top = spin = 0; moving = slider = false;
         if (!show(W, H, (int)((mi.rcMonitor.left + mi.rcMonitor.right - W * S) / 2), (int)((mi.rcMonitor.top + mi.rcMonitor.bottom - H * S) / 2), 20, true)) return;
         const LONG turn = InterlockedIncrement(&g_taskTurn);
         if (HANDLE h = CreateThread(0, 0, taskThread, (void*)(LONG_PTR)turn, 0, 0)) CloseHandle(h);
     }
-    void save() { if (!file.empty()) writeFile(file, "width=" + std::to_string((int)wide) + "\nheight=" + std::to_string((int)high) + "\nclear=" + std::to_string((int)(clear * 100 + .5f)) + "\n"); }
+    void save() { if (!file.empty()) writeFile(file, "width=" + std::to_string((int)wide) + "\nheight=" + std::to_string((int)high) + "\nglass=" + std::to_string((int)(clear * 100 + .5f)) + "\n"); }
     void load(const wstr& f) {
         file = f;
         const std::string s = readFile(f);
         auto get = [&](const char* k, float& v, int lo, int hi) { const size_t p = s.find(k); if (p != std::string::npos) v = (float)max(lo, min(hi, atoi(s.c_str() + p + strlen(k)))); };
         float c = clear * 100;
-        get("width=", wide, (int)MINW, 6000); get("height=", high, (int)MINH, 4000); get("clear=", c, 0, 100);
+        get("width=", wide, (int)MINW, 6000); get("height=", high, (int)MINH, 4000); get("glass=", c, 0, 100);
         clear = c / 100;
     }
     void closed() override {
@@ -320,11 +321,12 @@ struct TaskWin : Pane {
             zone(252.f + i * 114, 15, 114, 26, T_TAB, i);
             text(s, TAB[i], 252.f + i * 114, 19.5f, 114, ink(i == tab ? 1 : .75f), font(12.5f, 600, AL_CENTER));
         }
-        {                                  // how much is seen through it: a capsule like the one of the tabs
+        if (slider) {                      // how much is seen through it: a capsule like the one of the tabs
             const float x = w - 220, t = x + 40, W = 76, k = t + 9 + (W - 18) * clear;
             roundRect(s, x, 13, 164, 30, 15, plate(.7f));
             circle(s, x + 20, 28, 6.5f, 1.4f, ink(.8f));            // half full
             s.clip(x + 20, 20, 8, 16); circle(s, x + 20, 28, 6.5f, 0, ink(.8f)); s.unclip();
+            if (zone(x, 13, 36, 30, T_LOOK)) lens(s, x + 5, 13, 30, 30, 15);
             const bool on = zone(t, 13, W, 30, T_GLASS, 0, SL_RIGHT) || held.id == T_GLASS;
             roundRect(s, t, 26, W, 4, 2, ink(.2f));
             roundRect(s, t, 26, k - t, 4, 2, ink(.85f));
@@ -332,6 +334,10 @@ struct TaskWin : Pane {
             roundRect(s, k - 9, 22, 18, 12, 6, { 0xFFFFFF, 1 });
             text(s, std::to_wstring((int)(clear * 100 + .5f)) + L"%", x + 118, 20, 36, ink(.85f), font(12, 600, AL_RIGHT));
             if (on) tip(L"See-through", x + 82, 48, 90, 24);
+        }
+        else {
+            if (zone(w - 84, 13, 30, 30, T_LOOK)) { lens(s, w - 84, 13, 30, 30, 15); tip(L"Glass", w - 69, 48, 50, 24); }
+            circle(s, w - 69, 28, 6.5f, 1.4f, ink()); s.clip(w - 69, 20, 8, 16); circle(s, w - 69, 28, 6.5f, 0, ink()); s.unclip();
         }
         if (zone(w - 46, 13, 30, 30, T_CLOSE)) lens(s, w - 46, 13, 30, 30, 15);
         glassIcon(s, IC_CLOSE, w - 38, 21, 14, ink());
@@ -482,6 +488,7 @@ struct TaskWin : Pane {
     }
     void act(int id, int arg) override {
         box.on = false;
+        if (id != T_GLASS) slider = id == T_LOOK && !slider;
         switch (id) {
         case T_CLOSE: close(); return;
         case T_TAB: tab = arg; sure.clear(); note.clear(); break;

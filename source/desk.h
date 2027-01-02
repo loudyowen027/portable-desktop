@@ -37,4 +37,4 @@ wstr deskTarget(const wstr& file);             // the file or folder behind a sh
 void deskReveal(const wstr& path);             // opens its folder and selects it
 
 struct DeskIcon { int id, size; Surf img; };     // WM_APP_ICON, lParam = DeskIcon* (receiver releases and deletes)
-void deskAskIcon(HWND target, int id, const wstr& file, int size);
+void deskAskIcon(HWND target, int id, const wstr& file, int size, int kind = 0);  // kind 1 = it always answers, without a picture when there is none; 2 = that too, and what is in the file instead of its icon

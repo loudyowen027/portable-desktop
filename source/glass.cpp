@@ -2,6 +2,7 @@
 #include "glass.h"
 #include "live.h"
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <math.h>
 #include <algorithm>
 using std::min; using std::max;
@@ -258,7 +259,7 @@ bool Glide::moving() const {
     return false;
 }
 bool Glide::step(float ms) {
-    ms = max(1.f, min(50.f, ms));
+    ms = max(.5f, min(50.f, ms));
     a = on ? min(1.f, a + ms / 110) : max(0.f, a - ms / 170);
     if (a <= 0) { down = false; p = 0; return false; }
     const float want = down ? 1.f : 0.f;
@@ -267,9 +268,13 @@ bool Glide::step(float ms) {
     for (float left = ms; left > 0; left -= 4) {
         const float dt = min(4.f, left) / 1000;
         for (int x = 0; x < 2; x++) {
-            const float way = to[x] + to[x + 2] - e[x] - e[x + 2];
+            float way = to[x] + to[x + 2] - e[x] - e[x + 2];
+            if (fabsf(way) > 80) {     // far behind the mouse: it is reeled in, and only the last part is a spring
+                const float d = (way - (way > 0 ? 80.f : -80.f)) / 2 * (1 - expf(-dt / .016f));
+                e[x] += d; e[x + 2] += d; way -= 2 * d;
+            }
             for (int i = x; i < 4; i += 2) {
-                const float k = fabsf(way) < 2 ? 480.f : (way > 0) == (i > 1) ? 700.f : 330.f;
+                const float k = fabsf(way) < 2 ? 600.f : (way > 0) == (i > 1) ? 900.f : 430.f;
                 v[i] += ((to[i] - e[i]) * k - v[i] * 1.5f * sqrtf(k)) * dt;
                 e[i] += v[i] * dt;
             }
@@ -310,7 +315,7 @@ void glassTip(Surf& s, const Tip& t, float a) {
             back.p[(size_t)v * w + c] = 0xFF000000 | (p + ((k * 74 / 255) << 16 | (k * 76 / 255) << 8 | k * 82 / 255));
         }
         blurColor(back, (int)(6 * S));
-        im.shade = .34f;
+        im.shade = glassInk(false);
         const float r = min(13.f, t.h / 2);
         softShadow(im, t.x, t.y + 1, t.w, t.h, r, 6, .28f);
         glassSheet(im, back, t.x, t.y, t.w, t.h, r, false, 1);
@@ -325,7 +330,9 @@ void glassTip(Surf& s, const Tip& t, float a) {
 static float g_dark = .45f, g_clear;
 void glassTone(int blur, int dark) { g_clear = 1 - blur / 100.f; g_dark = dark / 100.f; liveBlur(1 - g_clear); }
 float glassDark(float more) { return 1 - (1 - g_dark) * (1 - more); }
-float glassInk() { return .34f + .5f * g_clear * (1 - g_dark); }
+static float g_shadowed = .7f;
+void glassText(int shadow) { g_shadowed = shadow / 100.f; }
+float glassInk(bool moving) { return g_shadowed * (moving ? .75f + .25f * g_clear * (1 - g_dark) : .7f); }
 void glassSmoke(Surf& s, float X, float Y, float WW, float HH, float R, float a, float edge) {
     if (!s.p) return;
     const float x0 = X * S - s.x, y0 = Y * S - s.y, x1 = x0 + WW * S, y1 = y0 + HH * S, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2, cx = x0 + hw, cy = y0 + hh, r = min(R * S, min(hw, hh));
@@ -348,8 +355,24 @@ void glassSmoke(Surf& s, float X, float Y, float WW, float HH, float R, float a,
 }
 
 // ================================================================ icons, drawn in a 24 x 24 grid
+static void drawIcon(Surf& s, int ico, float X, float Y, float size, Col c);
 void glassIcon(Surf& s, int ico, float X, float Y, float size, Col c) {
-    if (s.shade > 0 && c.rgb == 0xFFFFFF) { const float d = s.shade; s.shade = 0; glassIcon(s, ico, X, Y + 1 / S, size, { 0, c.a * d }); s.shade = d; }
+    const float e = ceilf(8 * S) + 1;
+    if (X * S - e > s.cx1 || Y * S - e > s.cy1 || (X + size) * S + e < s.cx0 || (Y + size) * S + e < s.cy0) return;
+    const int ix = (int)floorf(X * S), iy = (int)floorf(Y * S), fx = (int)((X * S - ix) * 16), fy = (int)((Y * S - iy) * 16);
+    const wchar_t key[] = { 1, (wchar_t)(ico + 1), (wchar_t)(size * 16 + .5f), (wchar_t)(fx + 1), (wchar_t)(fy + 1), (wchar_t)(S * 100), 0 };
+    Stencil* k = stencilOf(key);
+    if (!k) {
+        Surf t;
+        const int n = (int)ceilf(size * S + 1 + 2 * e);
+        std::vector<uint32_t> px((size_t)n * n);
+        t.x = t.y = -(int)e; t.w = t.h = n; t.p = px.data(); t.unclip();
+        drawIcon(t, ico, fx / 16.f / S, fy / 16.f / S, size, { 0xFFFFFF, 1 });
+        k = stencilAdd(key, t);
+    }
+    stencilPut(s, *k, ix, iy, c, castsShadow(s, c) ? s.shade * c.a : 0);
+}
+static void drawIcon(Surf& s, int ico, float X, float Y, float size, Col c) {
     const float k = size / 24, w = max(1.3f, 1.9f * k);
     auto L = [&](std::initializer_list<float> p, bool closed = false) { float q[64]; int n = 0; for (float v : p) { q[n] = (n % 2 ? Y : X) + v * k; n++; } line(s, q, n / 2, closed, w, c); };
     auto A = [&](float cx, float cy, float r, float from, float to) {  // degrees, clockwise from the right
@@ -404,6 +427,24 @@ void glassIcon(Surf& s, int ico, float X, float Y, float size, Col c) {
     case IC_SHRINK: L({ 9.5f, 4, 9.5f, 9.5f, 4, 9.5f }); L({ 14.5f, 4, 14.5f, 9.5f, 20, 9.5f }); L({ 9.5f, 20, 9.5f, 14.5f, 4, 14.5f }); L({ 14.5f, 20, 14.5f, 14.5f, 20, 14.5f }); break;
     case IC_LEAVE: L({ 10.5f, 4.5f, 4.5f, 4.5f, 4.5f, 19.5f, 10.5f, 19.5f }); L({ 10, 12, 20.5f, 12 }); L({ 16.5f, 8, 20.5f, 12, 16.5f, 16 }); break;
     case IC_REFRESH: A(12, 12, 7.8f, -20, 270); L({ 12.2f, 1.2f, 15.6f, 4.3f, 12.2f, 7.6f }); break;
+    case IC_UP: L({ 12, 19.5f, 12, 4.5f }); L({ 5.5f, 11, 12, 4.5f, 18.5f, 11 }); break;
+    case IC_CUT: O(6.5f, 18, 2.8f); O(17.5f, 18, 2.8f); L({ 8, 15.6f, 16.5f, 3.5f }); L({ 16, 15.6f, 7.5f, 3.5f }); break;
+    case IC_COPY: L({ 8.5f, 8, 19.5f, 8, 19.5f, 20.5f, 8.5f, 20.5f }, true); L({ 5, 16, 5, 3.5f, 15.5f, 3.5f }); break;
+    case IC_PASTE: L({ 8.5f, 5, 5, 5, 5, 20.5f, 19, 20.5f, 19, 5, 15.5f, 5 }); L({ 8.5f, 3, 15.5f, 3, 15.5f, 7, 8.5f, 7 }, true); break;
+    case IC_EDIT: L({ 4, 20, 5, 15.5f, 16, 4.5f, 19.5f, 8, 8.5f, 19 }, true); L({ 13.5f, 7, 17, 10.5f }); break;
+    case IC_TRASH: L({ 4, 6.5f, 20, 6.5f }); L({ 6, 6.5f, 7, 20.5f, 17, 20.5f, 18, 6.5f }); L({ 9, 6.5f, 9, 3.5f, 15, 3.5f, 15, 6.5f }); L({ 10, 10.5f, 10.3f, 16.5f }); L({ 14, 10.5f, 13.7f, 16.5f }); break;
+    case IC_GRID: for (int i = 0; i < 4; i++) { const float a = i & 1 ? 13.5f : 4, b = i & 2 ? 13.5f : 4; L({ a, b, a + 6.5f, b, a + 6.5f, b + 6.5f, a, b + 6.5f }, true); } break;
+    case IC_LIST: for (int i = 0; i < 3; i++) { const float y = 6.f + i * 6; O(4.8f, y, 1.3f, true); L({ 9, y, 20.5f, y }); } break;
+    case IC_DRIVE: L({ 3.5f, 14, 6.5f, 5.5f, 17.5f, 5.5f, 20.5f, 14, 20.5f, 19, 3.5f, 19 }, true); L({ 3.5f, 14, 20.5f, 14 }); O(17, 16.5f, 1, true); break;
+    case IC_FILE: L({ 6, 3.5f, 14, 3.5f, 18.5f, 8, 18.5f, 20.5f, 6, 20.5f }, true); L({ 13.5f, 3.5f, 13.5f, 8.5f, 18.5f, 8.5f }); break;
+    case IC_PICTURE: L({ 3.5f, 5, 20.5f, 5, 20.5f, 19, 3.5f, 19 }, true); O(8.5f, 9.5f, 1.6f); L({ 4, 17.5f, 9.5f, 13, 12.5f, 15.5f, 16, 11.5f, 20, 15.5f }); break;
+    case IC_MUSIC: O(7, 17.5f, 2.6f); O(17, 15.5f, 2.6f); L({ 9.6f, 17.5f, 9.6f, 6, 19.6f, 4, 19.6f, 15.5f }); break;
+    case IC_VIDEO: L({ 3, 6.5f, 15, 6.5f, 15, 17.5f, 3, 17.5f }, true); L({ 15, 10.5f, 21, 7.5f, 21, 16.5f, 15, 13.5f }); break;
+    case IC_DESKTOP: L({ 3, 5, 21, 5, 21, 19, 3, 19 }, true); L({ 3, 15.5f, 21, 15.5f }); O(7, 9, 1.1f, true); O(7, 12.2f, 1.1f, true); break;
+    case IC_DOWNLOAD: L({ 12, 3.5f, 12, 15 }); L({ 6.5f, 9.8f, 12, 15.2f, 17.5f, 9.8f }); L({ 4.5f, 16.5f, 4.5f, 20, 19.5f, 20, 19.5f, 16.5f }); break;
+    case IC_PC: L({ 3, 4.5f, 21, 4.5f, 21, 16, 3, 16 }, true); L({ 12, 16, 12, 20 }); L({ 7.5f, 20, 16.5f, 20 }); break;
+    case IC_MIN: L({ 5, 12, 19, 12 }); break;
+    case IC_MAX: L({ 5.5f, 5.5f, 18.5f, 5.5f, 18.5f, 18.5f, 5.5f, 18.5f }, true); break;
     case IC_SIZE: L({ 13.5f, 4.5f, 19.5f, 4.5f, 19.5f, 10.5f }); L({ 10.5f, 19.5f, 4.5f, 19.5f, 4.5f, 13.5f }); L({ 19, 5, 5, 19 }); break;
     }
 }
@@ -462,14 +503,14 @@ bool Pane::show(float W, float H, int left, int top, float round, bool active, f
     MONITORINFO mi = { sizeof mi };
     POINT at = { left + (int)(W * S / 2), top + (int)(H * S / 2) };
     GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
-    const int edge = (int)(6 * S);
+    const int edge = full ? 0 : (int)(6 * S);
     left = max((int)mi.rcMonitor.left + edge, min((int)mi.rcMonitor.right - edge - (int)(W * S), left));
     top = max((int)mi.rcMonitor.top + edge, min((int)mi.rcMonitor.bottom - edge - (int)(H * S), top));
     const int m = (int)ceilf(M * S), pw = (int)ceilf(W * S) + 2 * m, ph = (int)ceilf(H * S) + 2 * m;
     w = W; h = H; thick = body; bend = round; px = left - m; py = top - m;
 
     std::vector<LiveTile> lt;
-    if (tiles.empty()) lt.push_back({ (float)m, (float)m, W * S, H * S, round * S });
+    if (tiles.empty()) lt.push_back({ (float)m, (float)m, W * S, H * S, full ? 0 : round * S });
     for (auto& t : tiles) lt.push_back({ m + t.x * S, m + t.y * S, t.w * S, t.h * S, t.r * S });
     live = liveOpen(px, py, pw, ph, lt.data(), (int)lt.size());
     Surf back;
@@ -491,15 +532,13 @@ bool Pane::show(float W, float H, int left, int top, float round, bool active, f
     SelectObject(dc, bmp);
     s = Surf(); s.x = s.y = -m; s.w = pw; s.h = ph; s.p = (uint32_t*)bits; s.unclip();
     memset(base.p, 0, (size_t)pw * ph * 4);
-    s.shade = live ? glassInk() : .34f;
+    s.shade = glassInk(live != 0);
     if (live) {
-        if (tiles.empty()) softShadow(base, 0, 6, W, H, round, 18, .26f);
+        if (tiles.empty()) plate(0);
         for (auto& t : tiles) softShadow(base, t.x, t.y + 3, t.w, t.h, t.r, 12, .22f);
-        if (tiles.empty()) glassSmoke(base, 0, 0, W, H, round, glassDark(.11f * body), 1.3f);
         for (auto& t : tiles) glassSmoke(base, t.x, t.y, t.w, t.h, t.r, glassDark(.11f * body), 1.3f);
     } else if (tiles.empty()) {
-        softShadow(base, 0, 6, W, H, round, 18, .26f);
-        glassSheet(base, back, 0, 0, W, H, round, false, body);
+        plate(&back);
     } else {
         for (auto& t : tiles) softShadow(base, t.x, t.y + 3, t.w, t.h, t.r, 12, .22f);
         for (auto& t : tiles) glassSheet(base, back, t.x, t.y, t.w, t.h, t.r, false, body);
@@ -516,9 +555,15 @@ bool Pane::show(float W, float H, int left, int top, float round, bool active, f
     const float ox = (c.x - left) / (W * S), oy = (c.y - top) / (H * S), near_ = 90 * S;
     const bool here = c.x > left - near_ && c.x < left + W * S + near_ && c.y > top - near_ && c.y < top + H * S + near_;
     fromX = here ? max(0.f, min(1.f, ox)) : .5f; fromY = here ? max(0.f, min(1.f, oy)) : 1;
-    wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (active ? 0 : WS_EX_NOACTIVATE), APP_ID L"Glass", L"", WS_POPUP, px, py, pw, ph, liveWnd(live), 0, GetModuleHandleW(0), 0);  // its owner: it always stands above the moving glass
+    iconic = false;
+    wnd = CreateWindowExW(WS_EX_LAYERED | (normal ? WS_EX_APPWINDOW : WS_EX_TOOLWINDOW | WS_EX_TOPMOST) | (active ? 0 : WS_EX_NOACTIVATE), APP_ID L"Glass", normal ? L"File Explorer" : L"", normal ? WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX : WS_POPUP, px, py, pw, ph, liveWnd(live), 0, GetModuleHandleW(0), 0);  // its owner: it always stands above the moving glass
     if (!wnd) { liveClose(live); base.release(); DeleteObject(bmp); DeleteDC(dc); grown(); bmp = 0; dc = 0; s = Surf(); return false; }
     SetWindowLongPtrW(wnd, GWLP_USERDATA, (LONG_PTR)this);
+    if (normal) {                      // both of them
+        const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if (live) SetWindowPos(liveWnd(live), HWND_NOTOPMOST, 0, 0, 0, 0, f);
+        SetWindowPos(wnd, HWND_NOTOPMOST, 0, 0, 0, 0, f);
+    }
     redraw();
     ShowWindow(wnd, SW_SHOWNA);
     if (active) { SetForegroundWindow(wnd); SetFocus(wnd); }
@@ -529,6 +574,8 @@ bool Pane::show(float W, float H, int left, int top, float round, bool active, f
 void Pane::close() {
     if (!wnd || closing) return;
     closing = true;
+    still();
+    leaving();
     HWND d = wnd;
     wnd = 0;
     closedAt = GetTickCount64();
@@ -542,11 +589,12 @@ void Pane::close() {
     closed();
 }
 void Pane::redraw() {
-    if (!wnd) return;
+    if (!wnd || iconic) return;
     GdiFlush();
     memcpy(s.p, base.p, (size_t)s.w * s.h * 4);
     s.unclip();
-    if (solid > 0) roundRect(s, 1.5f, 1.5f, w - 3, h - 3, bend - 1.5f, { 0x1B1D21, solid });
+    if (solid > 0 && full) fillRect(s, 0, 0, w, h, { 0x1B1D21, solid });
+    else if (solid > 0) roundRect(s, 1.5f, 1.5f, w - 3, h - 3, bend - 1.5f, { 0x1B1D21, solid });
     zones.clear();
     float x, y, w_, h_;
     if (glow.box(x, y, w_, h_)) {      // under everything that stands on the glass
@@ -632,10 +680,10 @@ bool Field::key(HWND wnd, WPARAM k, bool& changed) {
     if (ctrl && k == 'V') {
         if (!OpenClipboard(wnd)) return true;
         wstr v;
-        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (auto* p = (const wchar_t*)GlobalLock(h)) { v.assign(p, wcsnlen(p, min(200, (int)(GlobalSize(h) / 2)))); GlobalUnlock(h); }
+        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (auto* p = (const wchar_t*)GlobalLock(h)) { v.assign(p, wcsnlen(p, min(max(200, (int)most), (int)(GlobalSize(h) / 2)))); GlobalUnlock(h); }
         CloseClipboard();
         on = true;
-        for (wchar_t c : v) { if (c == L'\r' || c == L'\n') break; changed |= type(c == L'\t' ? L' ' : c, 60); }
+        for (wchar_t c : v) { if (c == L'\r' || c == L'\n') break; changed |= type(c == L'\t' ? L' ' : c, most); }
         return true;
     }
     if (!on) return false;
@@ -678,12 +726,27 @@ void Pane::edges() {                   // the bent edge is only alive on the mai
     if (!live) return;
     const int m = (int)ceilf(M * S);
     const HMONITOR main = MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
-    bool off = false;
+    bool off = full;                   // and where the glass has an edge at all
     for (int i = 0; i < 4; i++) {
         const HMONITOR o = MonitorFromPoint({ px + m + (i & 1 ? (int)(w * S) : 0), py + m + (i & 2 ? (int)(h * S) : 0) }, MONITOR_DEFAULTTONULL);
         off |= o && o != main;
     }
     liveFlat(live, off);
+}
+void Pane::plate(Surf* back) {         // the glass itself, without what is on it
+    const float smoke = live ? glassDark(.11f * thick) : .86f;
+    const float g = full ? M - 1 : 0, r = full ? 0 : bend;  // filling the screen its rim lies outside, and that part goes away again
+    if (!full) softShadow(base, 0, 6, w, h, r, 18, .26f);
+    if (back) glassSheet(base, *back, -g, -g, w + 2 * g, h + 2 * g, r, false, thick);
+    else glassSmoke(base, -g, -g, w + 2 * g, h + 2 * g, r, smoke, 1.3f);
+    if (!full) return;
+    const int m = (int)ceilf(M * S), x1 = m + (int)lroundf(w * S), y1 = m + (int)lroundf(h * S);  // nothing on the screen next to it
+    for (int y = 0; y < base.h; y++) {
+        uint32_t* p = base.p + (size_t)y * base.w;
+        if (y < m || y >= y1) { memset(p, 0, (size_t)base.w * 4); continue; }
+        memset(p, 0, (size_t)m * 4);
+        if (x1 < base.w) memset(p + x1, 0, (size_t)(base.w - x1) * 4);
+    }
 }
 bool Pane::reshape(float W, float H, int left, int top) {
     if (!wnd || closing || !tiles.empty()) return false;
@@ -704,8 +767,7 @@ bool Pane::reshape(float W, float H, int left, int top) {
     w = W; h = H; px = left - m; py = top - m;
     grown(); born = 0; settled = false; resized = true; glow = Glide();
     memset(base.p, 0, (size_t)pw * ph * 4);
-    softShadow(base, 0, 6, W, H, bend, 18, .26f);
-    glassSmoke(base, 0, 0, W, H, bend, live ? glassDark(.11f * thick) : .86f, 1.3f);  // without live glass there is no picture for this size yet
+    plate(0);  // without live glass there is no picture for this size yet
     return true;
 }
 void Pane::lens(Surf& t, float x, float y, float W, float H, float r) {
@@ -727,9 +789,34 @@ void Pane::slide(Surf& t, float x, float y, float W, float H, float r, Col c) {
     roundRect(t, x, y, W, H, r, c);
     glassDrop(t, x, y, W, H, r, .5f);
 }
+static ULONGLONG micro() {             // finer than the 16 ms of GetTickCount64()
+    static LARGE_INTEGER f; LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (ULONGLONG)(c.QuadPart * 1000000. / f.QuadPart);
+}
+static void brisk(bool on) {           // timers come on time while something moves
+    static int n;
+    n += on ? 1 : -1;
+    if (on && n == 1) if (auto f = SYS("winmm.dll", timeBeginPeriod)) f(1);
+    if (!on && !n) if (auto f = SYS("winmm.dll", timeEndPeriod)) f(1);
+}
+void Pane::still() { if (flowAt) { if (wnd) KillTimer(wnd, PT_FLOW); flowAt = 0; brisk(false); } }
+void Pane::frame() {                   // one step further
+    const ULONGLONG t = micro();
+    const float ms = (t - flowAt) / 1000.f;
+    glow.down = held.id && held.id == hot.id && held.arg == hot.arg && !carrying;
+    const bool a = glow.step(ms), b = pill.step(ms);
+    if (named && GetTickCount64() >= nameAt) nameA = min(1.f, nameA + ms / 130);
+    const bool c = named && nameA < 1;
+    flowAt = t;
+    redraw();
+    if (wnd && !a && !b && !c && !glow.moving() && !pill.moving()) still();
+}
 void Pane::flow() {
     if (!wnd || flowAt) return;
-    flowAt = GetTickCount64();
+    flowAt = micro();
+    brisk(true);
     SetTimer(wnd, PT_FLOW, 10, 0);
 }
 void Pane::grown() {
@@ -738,6 +825,7 @@ void Pane::grown() {
     dc2 = 0; bmp2 = 0; p2 = 0;
 }
 void Pane::present() {
+    if (iconic) return;
     const float t = min(1.f, (GetTickCount64() - born) / OPEN), u = t - 1, e = 1 + 2.7f * u * u * u + 1.7f * u * u;  // a little too far, and back
     POINT at = { px, py }, from = { 0, 0 };
     SIZE z = { s.w, s.h };
@@ -768,7 +856,7 @@ void Pane::present() {
     }
     if (live && resized) {
         const float m = ceilf(M * S);
-        const LiveTile t = { m, m, w * S, h * S, bend * S };
+        const LiveTile t = { m, m, w * S, h * S, full ? 0 : bend * S };
         liveSize(live, px, py, s.w, s.h, &t);
         edges();
     }
@@ -788,7 +876,7 @@ bool Pane::zone(float x, float y, float W, float H, int id, int arg, int slide) 
 }
 LRESULT Pane::proc(UINT m, WPARAM wp, LPARAM l) {
     const float x = GET_X_LPARAM(l) / S - ceilf(M * S) / S, y = GET_Y_LPARAM(l) / S - ceilf(M * S) / S;
-    auto at = [&] { for (size_t i = zones.size(); i--;) { const Zone& z = zones[i]; if (x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h) return z; } return Zone{}; };
+    auto at = [&] { return over(x, y); };
     auto along = [&] { return max(0.f, min(1.f, held.slide == 2 ? 1 - (y - held.y) / held.h : (x - held.x) / held.w)); };
     switch (m) {
     case WM_ERASEBKGND: return 1;
@@ -807,12 +895,12 @@ LRESULT Pane::proc(UINT m, WPARAM wp, LPARAM l) {
             if (carrying) { carry(x, y, 0); return 0; }
         } else if (held.id && held.slide) { drag(held.id, along(), false); return 0; }
         const Zone z = at();
-        if (z.id != hot.id || z.arg != hot.arg) { hot = z; redraw(); }
+        if (z.id != hot.id || z.arg != hot.arg) { hot = z; if (flowAt) frame(); else redraw(); }  // a fast mouse leaves no time for the timer
         return 0;
     }
     case WM_MOUSELEAVE: if (hot.id && !held.id) { hot = {}; redraw(); } return 0;
     case WM_LBUTTONDOWN:
-        if (x < 0 || y < 0 || x >= w || y >= h) { close(); return 0; }  // its shadow
+        if (x < 0 || y < 0 || x >= w || y >= h) { if (!normal) close(); return 0; }  // its shadow
         held = at(); downX = x; downY = y; carrying = false;
         SetCapture(wnd);
         if (glow.a > 0) flow();
@@ -836,21 +924,25 @@ LRESULT Pane::proc(UINT m, WPARAM wp, LPARAM l) {
     case WM_KEYDOWN: if (!key(wp) && wp == VK_ESCAPE) close(); return 0;
     case WM_CHAR: type((wchar_t)wp); return 0;
     case WM_ACTIVATE:
-        if (LOWORD(wp) != WA_INACTIVE) KillTimer(wnd, PT_WATCH);
+        if (LOWORD(wp) != WA_INACTIVE) {
+            KillTimer(wnd, PT_WATCH);
+            if (normal && live) SetWindowPos(liveWnd(live), wnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);  // its glass comes along
+        }
         else if (!g_menu) { if (stays()) SetTimer(wnd, PT_WATCH, 50, 0); else close(); }
+        return 0;
+    case WM_SIZE:
+        if (!normal) break;
+        if (wp == SIZE_MINIMIZED) { iconic = true; hot = {}; if (live) ShowWindow(liveWnd(live), SW_HIDE); }
+        else if (iconic) {
+            iconic = false;
+            if (live) { ShowWindow(liveWnd(live), SW_SHOWNA); SetWindowPos(liveWnd(live), wnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER); }
+            redraw();
+        }
         return 0;
     case WM_TIMER:
         if (wp == PT_WATCH) { watch(); return 0; }
         if (wp == PT_FLOW) {
-            const ULONGLONG t = GetTickCount64();
-            const float ms = (float)(t - flowAt);
-            glow.down = held.id && held.id == hot.id && held.arg == hot.arg && !carrying;
-            const bool a = glow.step(ms), b = pill.step(ms);
-            if (named && t >= nameAt) nameA = min(1.f, nameA + ms / 130);
-            const bool c = named && nameA < 1;
-            flowAt = t;
-            redraw();
-            if (wnd && !a && !b && !c && !glow.moving() && !pill.moving()) { KillTimer(wnd, PT_FLOW); flowAt = 0; }
+            if (flowAt) frame();
             return 0;
         }
         if (wp == PT_TICK) tick();
@@ -868,6 +960,7 @@ struct MenuPane : Pane {
     MenuPane* child = 0;
     int pick = -1, open = -1, at = -1, result = 0;  // pick = lit row; at = row under the mouse; open = row whose own menu is out
     bool done = false;
+    wstr wish;                         // it was clicked, but what it does is not known yet
     ULONGLONG since = 0;
     static TextOpt font() { TextOpt o; o.size = 13; o.weight = 500; return o; }
     bool line(int i) const { return !(*items)[i].id && (*items)[i].sub.empty(); }
@@ -888,6 +981,7 @@ struct MenuPane : Pane {
             else if (on) { roundRect(s, PAD, y, w - 2 * PAD, ROW, 9, plate()); glassDrop(s, PAD, y, w - 2 * PAD, ROW, 9, .5f); }
             const Col c = on ? Col{ 0xFFFFFF, 1 } : ink(m.off ? .38f : .95f);
             if (m.check) glassIcon(s, IC_CHECK, 13, y + 8, 13, c);
+            else if (m.pic && m.pic->w <= 22 * S) glassPic(s, *m.pic, (int)(19.5f * S - m.pic->w / 2.f), (int)((y + ROW / 2) * S - m.pic->h / 2.f));
             text(s, m.text, 32, y + 5.5f, w - 50, c, font());
             TextOpt o = font(); o.align = AL_RIGHT;
             if (!m.hint.empty()) text(s, m.hint, 32, y + 5.5f, w - 50, { c.rgb, c.a * .6f }, o);
@@ -898,6 +992,7 @@ struct MenuPane : Pane {
         const MenuItem& m = (*items)[i];
         if (m.off || line(i)) return;
         if (!m.sub.empty()) { openSub(i); return; }
+        if (m.wait) { wish = m.text; return; }
         result = m.id; done = true;
     }
     void openSub(int i) {
@@ -937,23 +1032,71 @@ static int nextRow(const MenuPane& p, int from, int step) {
     return -1;
 }
 
-int glassMenu(const std::vector<MenuItem>& items, POINT at, int how) {
-    if (g_menu || items.empty()) return 0;
+static int named_(const std::vector<MenuItem>& l, const wstr& t) {  // the only one with this text, or -1
+    int o = -1;
+    for (size_t i = 0; i < l.size(); i++) if (!t.empty() && l[i].text == t) { if (o >= 0) return -1; o = (int)i; }
+    return o;
+}
+int glassMenu(const std::vector<MenuItem>& list, POINT at, int how, HANDLE news, const std::function<std::vector<MenuItem>()>& then) {
+    if (g_menu || list.empty()) return 0;
+    std::vector<MenuItem> items = list;
     g_menu = true;
     HWND was = GetForegroundWindow();
     MenuState st;
     MenuPane &root = st.root, &sub = st.sub;
     root.items = &items; root.child = &sub;
-    const SIZE z = root.size();
+    SIZE z = root.size();
     int x = at.x, y = at.y;
+    bool up = false;
     if (how == MENU_ABOVE) { x -= (int)(z.cx * S / 2); y -= (int)(z.cy * S); }
     else {
         MONITORINFO mi = { sizeof mi };
         GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
         if (x + z.cx * S > mi.rcMonitor.right) x -= (int)(z.cx * S);
-        if (y + z.cy * S > mi.rcMonitor.bottom) y -= (int)(z.cy * S);
+        if (y + z.cy * S > mi.rcMonitor.bottom) { y -= (int)(z.cy * S); up = true; }
     }
     root.show((float)z.cx, (float)z.cy, x, y, 14, true);
+    if (news && root.wnd) SetTimer(root.wnd, 10, 15, 0);
+    auto change = [&] {                // the same menu with other rows
+        std::vector<MenuItem> l = then();
+        if (l.empty()) return;
+        const wstr lit = root.pick >= 0 ? items[root.pick].text : L"", out = root.open >= 0 ? items[root.open].text : L"";
+        const bool mouse = root.pick == root.at;
+        const int o = named_(l, out), w = named_(l, root.wish), v = o >= 0 ? named_(l[o].sub, sub.wish) : -1;
+        if (w >= 0 && !l[w].off && l[w].id) { root.result = l[w].id; root.done = true; }
+        if (v >= 0 && !l[o].sub[v].off && l[o].sub[v].id) { sub.result = l[o].sub[v].id; sub.done = true; }
+        root.wish.clear(); sub.wish.clear();
+        if (root.done || sub.done) return;
+        const float was = root.open >= 0 ? root.rowY(root.open) : 0;
+        bool same = sub.wnd && o >= 0 && l[o].sub.size() == sub.items->size();
+        for (size_t i = 0; same && i < l[o].sub.size(); i++) same = l[o].sub[i].text == (*sub.items)[i].text;
+        items.swap(l);                 // the old ones are still needed by the menu next to it
+        const SIZE n = root.size();
+        const bool size = n.cx != z.cx || n.cy != z.cy;
+        if (!same || size || root.rowY(o) != was) { sub.close(); root.open = -1; }
+        else { root.open = o; sub.items = &items[o].sub; sub.redraw(); }
+        root.pick = named_(items, lit); root.at = -1;
+        if (size) {
+            RECT r;
+            GetWindowRect(root.wnd, &r);
+            MONITORINFO mi = { sizeof mi };
+            GetMonitorInfoW(MonitorFromWindow(root.wnd, MONITOR_DEFAULTTONEAREST), &mi);
+            const int e = (int)ceilf(M * S), gap = (int)(6 * S);
+            int X = r.left + e, Y = r.top + e;
+            if (x < at.x) X += (int)(z.cx * S) - (int)(n.cx * S);
+            if (up) Y += (int)(z.cy * S) - (int)(n.cy * S);
+            X = max((int)mi.rcMonitor.left + gap, min((int)mi.rcMonitor.right - gap - (int)(n.cx * S), X));
+            Y = max((int)mi.rcMonitor.top + gap, min((int)mi.rcMonitor.bottom - gap - (int)(n.cy * S), Y));
+            z = n;
+            if (!root.alive() || !root.reshape((float)n.cx, (float)n.cy, X, Y)) root.show((float)n.cx, (float)n.cy, X, Y, 14, true);
+        }
+        if (!root.wnd) return;
+        root.redraw();
+        RECT r; POINT c;
+        GetWindowRect(root.wnd, &r); GetCursorPos(&c);
+        root.hot = root.over((c.x - r.left) / S - ceilf(M * S) / S, (c.y - r.top) / S - ceilf(M * S) / S);
+        if (mouse || root.hot.id) { root.pick = -1; root.hover(root.hot.id - 1); root.redraw(); }
+    };
     MSG m, after = {};
     const HWND first = GetForegroundWindow();
     while (root.wnd && !root.done && !sub.done) {
@@ -971,6 +1114,7 @@ int glassMenu(const std::vector<MenuItem>& items, POINT at, int how) {
             else if (k == VK_LEFT && &p == &sub) { sub.close(); root.pick = root.open; root.open = -1; root.redraw(); }
             continue;
         }
+        if (m.message == WM_TIMER && m.wParam == 10 && on) { if (!root.held.id && !sub.held.id && WaitForSingleObject(news, 0) == WAIT_OBJECT_0) { KillTimer(m.hwnd, 10); change(); } continue; }
         if (m.message == WM_TIMER && m.wParam == 9 && on) {  // resting on a row opens or closes the menu next to it
             KillTimer(m.hwnd, 9);
             if (on == &root && root.at >= 0 && root.at != root.open) {

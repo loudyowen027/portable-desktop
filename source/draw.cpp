@@ -3,6 +3,7 @@
 #include <wincodec.h>
 #include <math.h>
 #include <emmintrin.h>
+#include <unordered_map>
 #include <algorithm>
 using std::min; using std::max;
 
@@ -84,7 +85,23 @@ static inline float boxDist(float px, float py, float cx, float cy, float hw, fl
 void roundRect(Surf& s, float x, float y, float w, float h, float r, Col fill, Col border) {
     float x0 = roundf(x * S), y0 = roundf(y * S), x1 = roundf((x + w) * S), y1 = roundf((y + h) * S);
     float hw = (x1 - x0) / 2, hh = (y1 - y0) / 2, cx = x0 + hw, cy = y0 + hh, R = min(r * S, min(hw, hh));
-    if (fill.a > 0) shade(s, x0, y0, x1, y1, fill, [&](float px, float py) { return .5f - boxDist(px, py, cx, cy, hw, hh, R); });
+    if (fill.a > 0) {
+        auto in = [&](float px, float py) { return .5f - boxDist(px, py, cx, cy, hw, hh, R); };
+        const int r = (int)ceilf(R), X0 = (int)x0, X1 = (int)x1, Y0 = (int)y0, Y1 = (int)y1, ya = max(Y0, min(Y0 + r, Y1)), yb = max(ya, Y1 - r);
+        const float m0 = (float)min(X0 + r, X1), m1 = max(m0, (float)(X1 - r));
+        const uint32_t a = (uint32_t)(min(1.f, fill.a) * 255 + .5f);
+        const int ax = max(s.cx0, X0), bx = min(s.cx1, X1), ix = max(s.cx0, (int)m0), jx = min(s.cx1, (int)m1);
+        for (int y = max(s.cy0, Y0); y < min(s.cy1, Y1); y++) {  // only the corners need a closer look
+            uint32_t* row = s.p + (size_t)(y - s.y) * s.w - s.x;
+            const bool whole = y >= ya && y < yb;
+            const int p = whole ? ax : ix, q = whole ? bx : jx;
+            if (q > p) putRow(row + p, q - p, fill.rgb, a);
+        }
+        for (int i = 0; i < 2; i++) {
+            const float ty = i ? (float)yb : y0, by = i ? y1 : (float)ya;
+            shade(s, x0, ty, m0, by, fill, in); shade(s, m1, ty, x1, by, fill, in);
+        }
+    }
     if (border.a > 0) {
         float bw = max(1.f, roundf(S));
         shade(s, x0, y0, x1, y1, border, [&](float px, float py) {
@@ -242,7 +259,7 @@ static void drawRun(Surf& s, const DWRITE_GLYPH_RUN* run, float x, float y, Col 
 }
 
 struct Renderer final : IDWriteTextRenderer {
-    Surf* s; Col c; float limit;
+    Surf* s; Col c; float limit; bool tinted = false; float base = -1;  // tinted = it has colours of its own; base = where the first line stands
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** o) override {
         // Must refuse everything else: Windows asks for newer versions (IDWriteTextRenderer1) and would call methods that do not exist here.
         if (IsEqualGUID(id, __uuidof(IUnknown)) || IsEqualGUID(id, __uuidof(IDWritePixelSnapping)) || IsEqualGUID(id, __uuidof(IDWriteTextRenderer))) { *o = this; return S_OK; }
@@ -257,6 +274,7 @@ struct Renderer final : IDWriteTextRenderer {
     HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE m, const DWRITE_GLYPH_RUN* run, const DWRITE_GLYPH_RUN_DESCRIPTION* d, IUnknown*) override {
         if (y > limit) return S_OK;
         y = roundf(y);
+        if (base < 0) base = y;
         IDWriteColorGlyphRunEnumerator* e = 0;
         if (g_dw2 && SUCCEEDED(g_dw2->TranslateColorGlyphRun(x, y, run, d, m, 0, 0, &e)) && e) {  // colour emoji
             BOOL more = FALSE;
@@ -265,7 +283,7 @@ struct Renderer final : IDWriteTextRenderer {
                 if (FAILED(e->GetCurrentRun(&cr)) || !cr) break;
                 Col k = c;
                 if (cr->paletteIndex != 0xFFFF)
-                    k = { ((uint32_t)(cr->runColor.r * 255 + .5f) << 16) | ((uint32_t)(cr->runColor.g * 255 + .5f) << 8) | (uint32_t)(cr->runColor.b * 255 + .5f), cr->runColor.a };
+                    tinted = true, k = { ((uint32_t)(cr->runColor.r * 255 + .5f) << 16) | ((uint32_t)(cr->runColor.g * 255 + .5f) << 8) | (uint32_t)(cr->runColor.b * 255 + .5f), cr->runColor.a };
                 drawRun(*s, &cr->glyphRun, cr->baselineOriginX, cr->baselineOriginY, k);
             }
             e->Release();
@@ -277,16 +295,108 @@ struct Renderer final : IDWriteTextRenderer {
     HRESULT STDMETHODCALLTYPE DrawInlineObject(void* k, FLOAT x, FLOAT y, IDWriteInlineObject* o, BOOL a, BOOL b, IUnknown* e) override { return o ? o->Draw(k, this, x, y, a, b, e) : S_OK; }
 };
 
+static float g_textSize = 1; static int g_textWeight;
+void textLook(int size, int weight) { g_textSize = size / 100.f; g_textWeight = weight; }
+
+static std::vector<uint32_t> g_shadowBuf; static Surf g_shadow;
+Surf* shadowOn(const Surf& s, float X, float Y, float W, float H) {
+    const int e = (int)ceilf(8 * S), x0 = max(s.cx0 - e, (int)floorf(X) - e), y0 = max(s.cy0 - e, (int)floorf(Y) - e), x1 = min(s.cx1 + e, (int)ceilf(X + W) + e), y1 = min(s.cy1 + e, (int)ceilf(Y + H) + e);
+    if (x1 - x0 < 1 || y1 - y0 < 1) return 0;
+    g_shadow = Surf();
+    g_shadow.x = x0; g_shadow.y = y0; g_shadow.w = x1 - x0; g_shadow.h = y1 - y0;
+    g_shadowBuf.assign((size_t)g_shadow.w * g_shadow.h, 0);
+    g_shadow.p = g_shadowBuf.data();
+    g_shadow.unclip();
+    return &g_shadow;
+}
+void shadowOff(Surf& s, float a) {
+    // The blurred masks are kept: a window that is redrawn mostly casts the same shadows again.
+    struct Kept { uint64_t key; int w, h; std::vector<uint8_t> m, far_; };
+    static std::vector<Kept> kept; static size_t turn;
+    const Surf& g = g_shadow;
+    const int n = g.w * g.h, down = max(1, (int)roundf(S));
+    uint64_t key = 1469598103934665603ull;
+    for (int i = 0; i < n; i++) key = (key ^ (g.p[i] >> 24)) * 1099511628211ull;
+    Kept* e = 0;
+    for (auto& z : kept) if (z.key == key && z.w == g.w && z.h == g.h) { e = &z; break; }
+    if (!e) {
+        if (kept.size() < 200) { kept.push_back({}); e = &kept.back(); }
+        else e = &kept[turn++ % kept.size()];
+        e->key = key; e->w = g.w; e->h = g.h;
+        e->m.resize(n);
+        for (int i = 0; i < n; i++) e->m[i] = (uint8_t)(g.p[i] >> 24);
+        e->far_ = e->m;
+        blurMask(e->m.data(), g.w, g.h, max(1, (int)roundf(S)));             // close to the letters: a dark edge
+        blurMask(e->far_.data(), g.w, g.h, max(2, (int)roundf(3.5f * S)));   // around them: a soft cloud
+    }
+    const std::vector<uint8_t>&m = e->m, &far_ = e->far_;
+    uint32_t lut[256], cloud[256];
+    a = max(0.f, min(1.f, a * 1.25f));
+    for (int i = 0; i < 256; i++) lut[i] = (uint32_t)(min(1.f, i / 255.f * 3.2f) * a * 215 + .5f), cloud[i] = (uint32_t)(min(1.f, i / 255.f * 2.2f) * a * 150 + .5f);
+    for (int y = max(s.cy0, g.y + down); y < min(s.cy1, g.y + g.h + down); y++) {
+        uint32_t* row = s.p + (size_t)(y - s.y) * s.w - s.x;
+        const uint8_t* q = &m[(size_t)(y - down - g.y) * g.w] - g.x, *f = &far_[(size_t)(y - down - g.y) * g.w] - g.x;
+        for (int x = max(s.cx0, g.x); x < min(s.cx1, g.x + g.w); x++) if (f[x] | q[x]) { const uint32_t k = lut[q[x]], c = cloud[f[x]]; put(row[x], 0, k + c - k * c / 255); }
+    }
+}
+
+static std::unordered_map<wstr, Stencil> g_stencils; static size_t g_stencilBytes;
+Stencil* stencilOf(const wstr& key) { auto i = g_stencils.find(key); return i == g_stencils.end() ? 0 : &i->second; }
+Stencil* stencilAdd(const wstr& key, const Surf& d) {
+    if (g_stencilBytes > (32u << 20) || g_stencils.size() > 8000) { g_stencils.clear(); g_stencilBytes = 0; }
+    Stencil& k = g_stencils[key];
+    k = Stencil();
+    const size_t n = d.p ? (size_t)d.w * d.h : 0;
+    k.x = d.x; k.y = d.y; k.w = d.w; k.h = d.h;
+    k.ink.resize(n);
+    for (size_t i = 0; i < n; i++) k.ink[i] = (uint8_t)(d.p[i] >> 24);
+    g_stencilBytes += n * 3 + 200;
+    return &k;
+}
+void stencilPut(Surf& s, Stencil& k, int X, int Y, Col c, float a) {
+    X += k.x; Y += k.y;
+    if (k.ink.empty()) return;
+    const int ax = max(s.cx0, X), bx = min(s.cx1, X + k.w);
+    if (ax >= bx) return;
+    if (a > 0) {
+        if (k.edge.empty()) {
+            k.edge = k.cloud = k.ink;
+            blurMask(k.edge.data(), k.w, k.h, max(1, (int)roundf(S)));
+            blurMask(k.cloud.data(), k.w, k.h, max(2, (int)roundf(3.5f * S)));
+        }
+        const int down = max(1, (int)roundf(S));
+        uint32_t lut[256], cloud[256];
+        a = max(0.f, min(1.f, a * 1.25f));
+        for (int i = 0; i < 256; i++) lut[i] = (uint32_t)(min(1.f, i / 255.f * 3.2f) * a * 215 + .5f), cloud[i] = (uint32_t)(min(1.f, i / 255.f * 2.2f) * a * 150 + .5f);
+        for (int y = max(s.cy0, Y + down); y < min(s.cy1, Y + k.h + down); y++) {
+            uint32_t* row = s.p + (size_t)(y - s.y) * s.w - s.x;
+            const uint8_t *q = &k.edge[(size_t)(y - down - Y) * k.w] - X, *f = &k.cloud[(size_t)(y - down - Y) * k.w] - X;
+            for (int x = ax; x < bx; x++) if (f[x] | q[x]) {  // black over it: only what is there gets darker
+                const uint32_t l = lut[q[x]], o = cloud[f[x]], v = l + o - l * o / 255;
+                put(row[x], 0, v);
+            }
+        }
+    }
+    uint32_t with[256];
+    for (int i = 0; i < 256; i++) with[i] = (uint32_t)(i * min(1.f, c.a) + .5f);
+    for (int y = max(s.cy0, Y); y < min(s.cy1, Y + k.h); y++) {
+        uint32_t* row = s.p + (size_t)(y - s.y) * s.w - s.x;
+        const uint8_t* q = &k.ink[(size_t)(y - Y) * k.w] - X;
+        for (int x = ax; x < bx; x++) if (q[x]) put(row[x], c.rgb, with[q[x]]);
+    }
+}
+
 static IDWriteTextFormat* format(const TextOpt& o) {
     struct E { float size; int weight; wstr fam; IDWriteTextFormat* f; };
     static std::vector<E> cache;
     const wchar_t* fam = o.family ? o.family : L"Segoe UI";
-    float px = o.size * S;
-    for (auto& e : cache) if (e.size == px && e.weight == o.weight && e.fam == fam) return e.f;
+    const float px = o.size * S * g_textSize;
+    const int weight = min(900, o.weight + g_textWeight);
+    for (auto& e : cache) if (e.size == px && e.weight == weight && e.fam == fam) return e.f;
     if (cache.size() > 24) { for (auto& e : cache) e.f->Release(); cache.clear(); }
     IDWriteTextFormat* f = 0;
-    g_dw->CreateTextFormat(fam, 0, (DWRITE_FONT_WEIGHT)o.weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"en-us", &f);
-    if (f) cache.push_back({ px, o.weight, fam, f });
+    g_dw->CreateTextFormat(fam, 0, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"en-us", &f);
+    if (f) cache.push_back({ px, weight, fam, f });
     return f;
 }
 
@@ -313,7 +423,21 @@ static IDWriteTextLayout* layout(const wstr& s, float maxW, const TextOpt& o, fl
     return l;
 }
 
+static wstr textKey(const wstr& s, float w, const TextOpt& o) {
+    const float px = o.size * S * g_textSize, W = w * S;
+    wstr k((const wchar_t*)&px, 2);
+    k.append((const wchar_t*)&W, 2);
+    k += (wchar_t)min(900, o.weight + g_textWeight); k += (wchar_t)(o.align + 1); k += (wchar_t)o.maxLines; k += (wchar_t)(S * 100);
+    if (o.family) k += o.family;
+    k += L'\0';
+    return k += s;
+}
 SIZE textSize(const wstr& s, float maxW, const TextOpt& o) {
+    static std::unordered_map<wstr, SIZE> known;
+    if (known.size() > 4000) known.clear();
+    const wstr key = textKey(s, maxW, o);
+    const auto was = known.find(key);
+    if (was != known.end()) return was->second;
     float h = 0;
     SIZE z = {};
     if (IDWriteTextLayout* l = layout(s, maxW, o, h)) {
@@ -321,19 +445,56 @@ SIZE textSize(const wstr& s, float maxW, const TextOpt& o) {
         l->GetMetrics(&m);
         z.cx = (LONG)ceilf(min(m.widthIncludingTrailingWhitespace, maxW * S)); z.cy = (LONG)ceilf(h);
         l->Release();
+        known[key] = z;
     }
     return z;
 }
 
 void text(Surf& s, const wstr& str, float x, float y, float w, Col c, const TextOpt& o) {
     // Skip layout work for text that is entirely outside the area being painted.
-    if ((y + o.size * 1.6f * o.maxLines) * S < s.cy0 || y * S > s.cy1 || x * S > s.cx1 || (x + w) * S < s.cx0) return;
+    if (o.maxLines == 1) y -= (g_textSize - 1) * o.size * .66f;  // larger text keeps its middle
+    if ((y + o.size * 1.6f * g_textSize * o.maxLines) * S < s.cy0 || y * S > s.cy1 || x * S > s.cx1 || (x + w) * S < s.cx0) return;
+    const bool dim = castsShadow(s, c);
+    const wstr key = textKey(str, w, o);
+    Stencil* k = stencilOf(key);
     float h = 0;
-    if (IDWriteTextLayout* l = layout(str, w, o, h)) {
+    if (!k) if (IDWriteTextLayout* l = layout(str, w, o, h)) {  // the first time
+        DWRITE_TEXT_METRICS m = {};
+        l->GetMetrics(&m);
+        const int e = (int)ceilf(max(8 * S, o.size * S * g_textSize * .5f));
+        const int x0 = (int)floorf(m.left) - e, x1 = (int)ceilf(m.left + m.width) + e, y1 = (int)ceilf(h) + e;
+        Surf t;
         Renderer r;
-        if (s.shade > 0 && c.rgb == 0xFFFFFF) {
-            r.s = &s; r.c = { 0, c.a * s.shade }; r.limit = y * S + h + 1;
-            l->Draw(0, &r, roundf(x * S), y * S + 1);
+        const bool fits = (long long)(x1 - x0) * (y1 + e) < 400000;
+        if (fits) {
+            std::vector<uint32_t> px((size_t)(x1 - x0) * (y1 + e));
+            t.x = x0; t.y = -e; t.w = x1 - x0; t.h = y1 + e; t.p = px.data(); t.unclip();
+            r.s = &t; r.c = { 0xFFFFFF, 1 }; r.limit = h;
+            l->Draw(0, &r, 0, 0);
+            k = stencilAdd(key, t);
+            k->base = (int)r.base;
+        } else k = stencilAdd(key, t);
+        if (!fits || r.tinted) { k->no = true; k->ink.clear(); }
+        l->Release();
+    }
+    if (!k) return;
+    if (!k->no) {
+        const int X = (int)roundf(x * S), Y = (int)roundf(y * S + k->base) - k->base;
+        if (dim) { stencilPut(s, *k, X, Y, { c.rgb, c.a + (1 - c.a) * .65f * min(1.f, s.shade) }, s.shade * (.6f + .4f * c.a)); }  // gray text would sink into it
+        else stencilPut(s, *k, X, Y, c, 0);
+        return;
+    }
+    if (IDWriteTextLayout* l = layout(str, w, o, h)) {  // colours of its own, or too big to keep
+        Renderer r;
+        if (castsShadow(s, c)) {
+            DWRITE_TEXT_METRICS m = {};
+            l->GetMetrics(&m);
+            if (Surf* to = shadowOn(s, roundf(x * S) + m.left, y * S, m.width, h)) {
+                r.s = to; r.c = { 0xFFFFFF, 1 }; r.limit = y * S + h;
+                l->Draw(0, &r, roundf(x * S), y * S);
+                shadowOff(s, s.shade * (.6f + .4f * c.a));
+            }
+            c.a += (1 - c.a) * .65f * min(1.f, s.shade);  // gray text would sink into it
         }
         r.s = &s; r.c = c; r.limit = y * S + h;
         l->Draw(0, &r, roundf(x * S), y * S);

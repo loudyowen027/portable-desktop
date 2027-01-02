@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION "3.21.0"          // shown in Settings; keep app.rc and app.manifest the same
+#define APP_VERSION "3.27.0"          // shown in Settings; keep app.rc and app.manifest the same
 
 #ifndef APP_ID
 #define APP_ID L"PortableDesktop"    // build with another one to run a test copy next to the real app
@@ -31,6 +31,7 @@
 #define WM_APP_EDITDONE (WM_APP + 7)  // the box for a new name closes; wParam = keep the text
 #define WM_APP_DOCK (WM_APP + 8)    // wParam = DK_..., from the dock
 #define WM_APP_UPDATE (WM_APP + 9)  // for updateDone()
+#define WM_APP_SHOWIN (WM_APP + 10)  // lParam = Shown*, see catch.h
 
 typedef std::wstring wstr;
 

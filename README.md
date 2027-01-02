@@ -29,7 +29,7 @@ Your pinned apps, open apps and tray icons in one place. Rest the mouse on an ap
 | Style | What it does |
 | --- | --- |
 | **Auto-hide** | Slides away when an app needs the space, and comes back at the bottom edge of the screen |
-| **Floating** | A rounded capsule that always stays in view, on top of your apps |
+| **Floating** | A rounded capsule that always stays in view. Maximized apps end above it, and the space beside it takes their color |
 | **Full Bar** | A sheet of glass across the whole screen; apps end above it |
 
 | Floating | Full Bar |
@@ -46,6 +46,10 @@ Folders, your own tabs, all apps from A to Z, and search. Drag apps to sort them
 | --- | --- |
 | ![Control center](docs/control-center.jpg) | ![Task manager](docs/task-manager.jpg) |
 | Wi-Fi, Bluetooth, volume, sound output, brightness, music and keep awake | Processes by app, **End Task**, and graphs for CPU, memory, disk, network and GPU |
+
+### A file explorer of glass
+
+Tabs, a list or a grid, picture previews, drag and drop, and the right-click menu of your other apps. Typing searches file names on all your drives as you type, without administrator rights. **Show in folder** in your browser and other apps opens here too, while the app runs; Home, This PC and the like stay with Windows. It opens from the Explorer icon in the dock, and `Win` + `E` keeps opening the Windows one.
 
 ### Desktops of your own
 
@@ -165,6 +169,8 @@ Nothing about you or your PC is sent anywhere. The app only goes online when you
 - Settings, your desktops, copies of the shortcut files you add and a copy of each wallpaper are stored in `%APPDATA%\PortableDesktop`. Other files and folders are not copied: the app only remembers where they are. If you used version 2, its settings folder is read once to take over your settings, and is left as it is.
 - Desktop mode looks at which windows are open, their titles and icons, to show them in the dock. Nothing of that is stored except the apps you pin.
 - Start reads the list of installed apps, and the control center reads and changes Wi-Fi, Bluetooth, volume and brightness through Windows. Windows only shows the Wi-Fi networks around you while its Location setting is on. If it is off, the Wi-Fi page has a **Show Available Networks** button that turns it on after Windows asks you to confirm. If you said no to location before, Windows only lets you change that yourself, and the button opens the right page. This also lets your other desktop apps use your location; you can turn it off again in Windows Settings. Networks of schools and companies that ask for a user name and a password (802.1X with PEAP) can be joined here too; give the server name if you have it, so that Windows only sends your password to the right server. Windows keeps the password, not this app. Networks that need a certificate or another kind of sign-in have to be added in Windows Settings first.
+- For its search, the file explorer reads the names of the files and folders on your drives, not what is in them, and keeps that list in `%APPDATA%\PortableDesktop` on your PC. It starts once you open the explorer.
+- While the app runs, it watches for new Windows Explorer windows, to show their folder in its own explorer and close them. Nothing is changed in the registry and nothing is put inside other apps.
 - **New Folder** makes a real folder on your Windows desktop. Removing its shortcut here does not delete the folder.
 - In desktop mode the `Windows` key opens the Start of this app. It does so without listening to your keyboard: it notices that the Windows Start menu opens and takes its place, so you may see that one for a moment. Turn off **Windows Key Opens This Start** in the settings to keep the Windows one. While a game or video fills the screen, the Windows one opens as usual.
 - **Start with Windows** adds one task for this app to the Task Scheduler of Windows, for your account only and without administrator rights, so the app does not wait behind your other startup apps. If your PC does not allow that, it uses your own startup list in the registry. Turning it off removes both.

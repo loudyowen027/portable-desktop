@@ -2,6 +2,7 @@
 // Only documented window functions are used: nothing is loaded into other programs and no keys are watched.
 #include "dock.h"
 #include "tasks.h"
+#include "files.h"
 #include "desk.h"
 #include "glass.h"
 #include "live.h"
@@ -151,12 +152,12 @@ static void setRoom(HMONITOR m, bool ours, bool bar) {
     if (t && GetWindowRect(t, &b)) {
         const bool wide = b.right - b.left >= b.bottom - b.top, late = wide ? b.top + b.bottom > a.top + a.bottom : b.left + b.right > a.left + a.right;
         bar &= !ours;
-        if (wide && late) w.bottom = bar ? max(b.top, a.top + 1) : a.bottom;
-        else if (wide) w.top = bar ? b.bottom : a.top;
-        else if (late) w.right = bar ? b.left : a.right;
-        else w.left = bar ? b.right : a.left;
+        if (wide && late) w.bottom = bar ? max(a.bottom - (b.bottom - b.top), a.top + 1) : a.bottom;  // it may still be on its way back up
+        else if (wide) w.top = bar ? a.top + (b.bottom - b.top) : a.top;
+        else if (late) w.right = bar ? a.right - (b.right - b.left) : a.right;
+        else w.left = bar ? a.left + (b.right - b.left) : a.left;
     }
-    if (ours && !g_autoHide && g_wide) w.bottom = a.bottom - (LONG)ceilf(dockRoom() * S);
+    if (ours && !g_autoHide) w.bottom = a.bottom - (LONG)ceilf(dockRoom() * S);
     if (EqualRect(&w, &mi.rcWork) || w.right - w.left < 200 || w.bottom - w.top < 200) return;
     if (!SystemParametersInfoW(SPI_SETWORKAREA, 0, &w, 0)) return;
     DWORD shell = 0;
@@ -169,8 +170,84 @@ static void setRoom(HMONITOR m, bool ours, bool bar) {
     }, shell);
     refit(m);
 }
+// Explorer works out the halves and quarters of snapped windows from the room it knows of, and refuses to snap at all when the
+// real room is smaller. So the dock also asks it for its room, the way any bar on the edge of a screen does.
+struct Claim { HMONITOR mon; HWND wnd; RECT at; };
+static std::vector<Claim> g_claims;
+static int g_settle;                   // Explorer answers later: that many more times the maximized apps are looked after
+// Windows hands these messages to the first Shell_TrayWnd, and that is our own (tray.cpp). Sent by the process that owns it, the
+// rectangle never reaches Explorer; sent by any other process it does. So the guard says them for us.
+struct Say { DWORD msg; HWND wnd; RECT at; };
+static UINT_PTR claimSend(const Say& s, LONG& bottom) {
+    APPBARDATA d = { sizeof d };
+    d.hWnd = s.wnd; d.uEdge = ABE_BOTTOM; d.rc = s.at; d.uCallbackMessage = WM_APP + 99;
+    auto f = SYS("shell32.dll", SHAppBarMessage);
+    const UINT_PTR ok = f ? f(s.msg, &d) : 0;
+    bottom = d.rc.bottom;
+    return ok;
+}
+static LRESULT CALLBACK guardProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    const COPYDATASTRUCT* c = (const COPYDATASTRUCT*)l;
+    if (m != WM_COPYDATA) return DefWindowProcW(h, m, w, l);
+    if (!c || c->dwData != 7 || c->cbData != sizeof(Say) || !c->lpData) return 0;
+    Say s;
+    memcpy(&s, c->lpData, sizeof s);
+    LONG bottom = 0;
+    return claimSend(s, bottom) ? MAKELRESULT(1, (WORD)(s.at.bottom - bottom)) : 0;  // how far it was pushed up
+}
+static bool claimSay(DWORD msg, HWND w, RECT& r) {
+    const Say s = { msg, w, r };
+    COPYDATASTRUCT c = { 7, sizeof s, (void*)&s };
+    DWORD_PTR got = 0;
+    HWND g = FindWindowExW(HWND_MESSAGE, 0, APP_ID L"Guard", std::to_wstring(GetCurrentProcessId()).c_str());
+    if (!g || !SendMessageTimeoutW(g, WM_COPYDATA, 0, (LPARAM)&c, SMTO_ABORTIFHUNG, 2000, &got) || !got) return false;
+    r.bottom -= (short)HIWORD(got);
+    return true;
+}
+static void unclaim(size_t i) {
+    RECT r = {};
+    claimSay(ABM_REMOVE, g_claims[i].wnd, r);
+    DestroyWindow(g_claims[i].wnd);
+    g_claims.erase(g_claims.begin() + i);
+    g_settle = 3;
+}
+static void unclaimAll() { while (!g_claims.empty()) unclaim(g_claims.size() - 1); }
+static void claim() {
+    if (g_wasAuto < 0) return;
+    bool all = true;                   // no taskbar is left in use
+    eachTaskbar([&](HWND t) { all &= here(t); });
+    const bool hide = all || g_wasAuto > 0;  // a taskbar that hides by itself takes no room; the setting counts for every screen
+    if (((barState(ABM_GETSTATE) & ABS_AUTOHIDE) != 0) != hide) { barState(ABM_SETSTATE, hide ? ABS_AUTOHIDE : ABS_ALWAYSONTOP); g_settle = 3; return; }  // the taskbar needs a moment to make way: the rest with the next tick
+    static std::vector<std::pair<HMONITOR, RECT>> want;
+    want.clear();
+    EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT* r, LPARAM hide) -> BOOL {
+        int h = ours(m) && !g_autoHide ? (int)ceilf(dockRoom() * S) : 0;
+        if (h && !hide) eachTaskbar([&](HWND t) { RECT b; if (screenOf(t) == m && GetWindowRect(t, &b) && b.right - b.left >= b.bottom - b.top && b.top + b.bottom > r->top + r->bottom) h -= b.bottom - b.top; });  // Explorer puts us on top of it
+        if (h > 0) want.push_back({ m, { r->left, r->bottom - h, r->right, r->bottom } });
+        return TRUE;
+    }, hide);
+    for (size_t i = g_claims.size(); i--;) if (std::none_of(want.begin(), want.end(), [&](auto& w) { return w.first == g_claims[i].mon; })) unclaim(i);
+    for (auto& w : want) {
+        auto c = std::find_if(g_claims.begin(), g_claims.end(), [&](const Claim& c) { return c.mon == w.first; });
+        if (c == g_claims.end()) {
+            HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"Static", L"", WS_POPUP, w.second.left, w.second.top, 1, 1, 0, 0, GetModuleHandleW(0), 0);  // never shown
+            RECT none = {};
+            if (!h) continue;
+            if (!claimSay(ABM_NEW, h, none)) { DestroyWindow(h); continue; }
+            g_claims.push_back({ w.first, h, {} });
+            c = g_claims.end() - 1;
+        }
+        RECT r = w.second;
+        const int h = r.bottom - r.top;
+        if (!claimSay(ABM_QUERYPOS, c->wnd, r)) continue;  // the next tick tries again
+        r.top = r.bottom - h;
+        if (!EqualRect(&r, &c->at)) { RECT to = r; if (claimSay(ABM_SETPOS, c->wnd, to)) c->at = r; g_settle = 3; }
+    }
+}
 static void reserve() {
     if (!g_taken) return;
+    claim();
+    if (g_settle > 0) { g_settle--; EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM) -> BOOL { if (ours(m)) refit(m); return TRUE; }, 0); }
     EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM) -> BOOL {
         static std::vector<HMONITOR> had;  // a screen without a taskbar of its own gets its room back here
         auto was = std::find(had.begin(), had.end(), m);
@@ -181,6 +258,7 @@ static void reserve() {
 }
 static bool covers(HMONITOR m) { return !g_home || ours(m); }  // the guard does not know which screen it was
 static void giveBack(int wasAuto) {
+    unclaimAll();
     barState(ABM_SETSTATE, wasAuto > 0 ? ABS_AUTOHIDE : ABS_ALWAYSONTOP);  // Windows measures the room anew
     EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM bar) -> BOOL { setRoom(m, false, bar != 0); if (covers(m)) refit(m); return TRUE; }, wasAuto <= 0);
     eachTaskbar([](HWND t) { ShowWindowAsync(t, SW_SHOWNA); });
@@ -211,7 +289,15 @@ static void hideTaskbar() {
 void dockEmergency() { if (g_wasAuto >= 0) { giveBack(g_wasAuto); g_wasAuto = -1; DeleteFileW(stateFile(g_dir).c_str()); } }
 
 int dockGuard(DWORD pid, const wstr& dir) {
-    if (HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid)) { WaitForSingleObject(p, INFINITE); CloseHandle(p); }
+    WNDCLASSW c = {};
+    c.lpfnWndProc = guardProc; c.hInstance = GetModuleHandleW(0); c.lpszClassName = APP_ID L"Guard";
+    RegisterClassW(&c);
+    HWND w = CreateWindowExW(0, c.lpszClassName, std::to_wstring(pid).c_str(), 0, 0, 0, 0, 0, HWND_MESSAGE, 0, c.hInstance, 0);
+    if (HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
+        while (MsgWaitForMultipleObjects(1, &p, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) { MSG m; while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&m); }
+        CloseHandle(p);
+    }
+    if (w) DestroyWindow(w);
     repair(dir, pid);
     return 0;
 }
@@ -315,6 +401,7 @@ static const Win& known(HWND h) {
         if (w.aumid.empty() && id && id(p, &k, b) == ERROR_SUCCESS) w.aumid = b;
         CloseHandle(p);
     }
+    if (h == filesWnd()) w.exe = explorerExe();  // the explorer of this app stands with the one of Windows
     if (same(w.exe, explorerExe())) w.aumid.clear();
     if (!w.aumid.empty()) { w.file = L"shell:AppsFolder\\" + w.aumid; w.name = storeName(w.file); }
     if (w.name.empty()) { w.file = w.exe; w.name = w.exe.empty() ? L"App" : exeName(w.exe); }
@@ -462,6 +549,7 @@ static bool covered() {  // an app reaches into the place of the dock
     for (auto& a : g_apps) for (HWND h : a.win) {
         if (IsIconic(h) || !IsWindowVisible(h)) continue;
         if (!dwm || FAILED(dwm(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r);
+        if (h == filesWnd()) InflateRect(&r, -(int)(PANE_EDGE * S), -(int)(PANE_EDGE * S));  // its shadow covers nothing
         if (IntersectRect(&both, &d, &r) && ahead(h)) return true;
     }
     return false;
@@ -635,6 +723,8 @@ static void follow(POINT p) {  // the mouse is pushed against the bottom of anot
     hold(true);
 }
 static void sides(bool now);
+static void floors();
+static uint32_t floorColor(HMONITOR m);
 // The place of the mouse is looked up instead of waiting for it to touch a window: something else may lie over the edge of the screen.
 static void watch() {
     static int rest;
@@ -658,6 +748,7 @@ static void watch() {
     } else rest = 0;
     if (g_screens && g_autoHide) follow(p);
     sides(false);
+    floors();
     peekWatch(p);
     isles(p);
     if (g_held || g_want || now - looked >= 250) { looked = now; decide(); }
@@ -680,7 +771,7 @@ static void raiseDesktop() {
 void dockRaise() { if (g_dock) raiseDesktop(); }
 static bool fills(HWND f, HMONITOR m, const RECT& a) {  // a game or a video on the whole screen; a maximized window is not that
     RECT r;
-    return IsWindowVisible(f) && !IsIconic(f) && screenOf(f) == m && GetWindowRect(f, &r) && r.left <= a.left && r.top <= a.top && r.right >= a.right && r.bottom >= a.bottom && !(IsZoomed(f) && (GetWindowLongPtrW(f, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME)));
+    return f != filesWnd() && IsWindowVisible(f) && !IsIconic(f) && screenOf(f) == m && GetWindowRect(f, &r) && r.left <= a.left && r.top <= a.top && r.right >= a.right && r.bottom >= a.bottom && !(IsZoomed(f) && (GetWindowLongPtrW(f, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME)));
 }
 static bool fills(HWND f) { return fills(f, g_mon, g_mr); }
 static bool winStart(HWND f) {  // the Start or the search of Windows
@@ -904,6 +995,182 @@ static LRESULT CALLBACK sideProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_SETCURSOR) { SetCursor(LoadCursorW(0, IDC_ARROW)); return TRUE; }
     return DefWindowProcW(h, m, w, l);
 }
+
+// ================================================================ the floor beside the floating dock
+// A maximized app ends above the floating dock. What is left beside the dock takes the color most of that app has. It is one plain color that stays: a film in the app does not move it.
+struct Floor {
+    HWND wnd = 0, of = 0; HMONITOR mon = 0; RECT mr = {};
+    HBITMAP bmp = 0; HDC dc = 0; uint32_t* bits = 0; int w = 0, h = 0;
+    uint32_t color = 0, aim = 0, next = 0;  // what it shows, where that is going, and what may come after it; 0 = not known yet
+    std::vector<std::pair<HWND, uint32_t>> knew;  // the colors of the apps before
+    ULONGLONG since = 0, saw = 0, nextAt = 0, turned = 0; wstr title; bool up = false, half = false;  // turned = when its title changed: another tab or page
+};
+static std::vector<Floor*> g_floors;
+static uint32_t floorColor(HMONITOR m) { for (Floor* f : g_floors) if (f->mon == m && f->up) return f->color; return 0; }
+static void dropFloors() {
+    std::vector<Floor*> all;
+    all.swap(g_floors);
+    for (Floor* f : all) {
+        DestroyWindow(f->wnd);
+        if (f->dc) DeleteDC(f->dc);
+        if (f->bmp) DeleteObject(f->bmp);
+        delete f;
+    }
+}
+static LRESULT CALLBACK floorProc(HWND h, UINT m, WPARAM w, LPARAM l) { return m == WM_MOUSEACTIVATE ? MA_NOACTIVATE : DefWindowProcW(h, m, w, l); }
+static bool nearly(uint32_t a, uint32_t b, int by) { for (int i = 0; i < 24; i += 8) if (abs((int)(a >> i & 255) - (int)(b >> i & 255)) > by) return false; return true; }
+static uint32_t most(std::vector<uint32_t>& p) {  // the color most of it has
+    std::vector<int> n(4096, 0);
+    auto bin = [](uint32_t c) { return (c >> 12 & 0xF00) | (c >> 8 & 0xF0) | (c >> 4 & 0xF); };
+    for (uint32_t c : p) n[bin(c)]++;
+    const uint32_t top = (uint32_t)(std::max_element(n.begin(), n.end()) - n.begin());
+    std::vector<uint32_t> q;
+    uint64_t sum[3] = {};
+    for (uint32_t c : p) if (bin(c) == top) { q.push_back(c); for (int i = 0; i < 3; i++) sum[i] += c >> (i * 8) & 255; }
+    std::sort(q.begin(), q.end());
+    size_t best = 0, at = 0;
+    for (size_t a = 0, b; a < q.size(); a = b) { for (b = a; b < q.size() && q[b] == q[a]; b++) {} if (b - a > best) { best = b - a; at = a; } }
+    if (best * 3 >= q.size()) return q[at];  // a plain surface: exactly its color
+    return 0xFF000000 | (uint32_t)(sum[0] / q.size()) | (uint32_t)(sum[1] / q.size()) << 8 | (uint32_t)(sum[2] / q.size()) << 16;
+}
+static void floorLook(Floor& f, int top, ULONGLONG now) {
+    std::vector<RECT> over;            // what lies over the app
+    auto dwm = SYS("dwmapi.dll", DwmGetWindowAttribute);
+    int n = 0;
+    for (HWND w = f.of; (w = GetWindow(w, GW_HWNDPREV)) != 0 && n < 2000; n++) {
+        RECT r;
+        DWORD hid = 0;
+        if (!IsWindowVisible(w) || IsIconic(w) || w == g_dock || (g_live && w == liveWnd(g_live)) || !GetWindowRect(w, &r) || r.right <= f.mr.left || r.left >= f.mr.right || r.top >= top || r.bottom <= f.mr.top) continue;
+        if (std::any_of(g_sides.begin(), g_sides.end(), [&](Side* o) { return w == o->wnd || (o->live && w == liveWnd(o->live)); })) continue;
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) continue;  // an overlay that is see-through
+        if (dwm && SUCCEEDED(dwm(w, DWMWA_CLOAKED, &hid, sizeof hid)) && hid) continue;
+        over.push_back(r);
+    }
+    Surf s;
+    s.alloc(f.mr.left, f.mr.top, f.w, top - f.mr.top);
+    if (!glassScreen(s)) { s.release(); return; }
+    std::vector<uint32_t> p;
+    const int step = max(4, (int)(6 * S));
+    size_t all = 0;
+    for (int y = step / 2; y < s.h; y += step) for (int x = step / 2; x < s.w; x += step) {
+        const POINT at = { s.x + x, s.y + y };
+        all++;
+        if (std::none_of(over.begin(), over.end(), [&](const RECT& r) { return PtInRect(&r, at) != 0; })) p.push_back(s.p[(size_t)y * s.w + x] | 0xFF000000);
+    }
+    s.release();
+    if (p.size() < all / 10 || p.empty()) return;  // too little of it can be seen
+    const uint32_t c = most(p);
+    auto share = [&](uint32_t of) { size_t k = 0; for (uint32_t q : p) k += nearly(q, of, 8); return (float)k / p.size(); };
+    if (f.aim) {                       // it stays, unless the app has really become another color: a dark page after a white one, not a scene of a film
+        if (nearly(c, f.aim, 8) || share(f.aim) > .15f || share(c) < .3f) { f.next = 0; return; }
+        // A page is exactly one color over large parts, a film never is, except for black: that one has to last.
+        const bool flat = std::count(p.begin(), p.end(), c) >= (ptrdiff_t)(p.size() * .3f), turned = now - f.turned < 1500, black = nearly(c, 0, 4);
+        if (!f.next || !nearly(c, f.next, 4)) { f.next = c; f.nextAt = now; if (!flat || !turned) return; }
+        if (now - f.nextAt < (!flat || (black && !turned) ? 2500u : turned ? 0u : 80u)) return;
+    }
+    f.aim = c; f.next = 0;
+    for (auto& k : f.knew) if (k.first == f.of) { k.second = c; return; }
+    if (f.knew.size() >= 16) f.knew.erase(f.knew.begin());
+    f.knew.push_back({ f.of, c });
+}
+static void floorDraw(Floor& f, int top) {
+    const int h = f.mr.bottom - top;
+    if (!f.bmp || f.h != h) {
+        if (f.bmp) DeleteObject(f.bmp);
+        if (!f.dc) f.dc = CreateCompatibleDC(0);
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = f.w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+        void* bits = 0;
+        f.bmp = CreateDIBSection(f.dc, &bi, DIB_RGB_COLORS, &bits, 0, 0);
+        f.bits = (uint32_t*)bits; f.h = h;
+        if (!f.bmp) return;
+        SelectObject(f.dc, f.bmp);
+    }
+    GdiFlush();
+    std::fill(f.bits, f.bits + (size_t)h * f.w, f.color);
+    POINT at = { f.mr.left, top }, from = { 0, 0 };
+    SIZE z = { f.w, h };
+    BLENDFUNCTION b = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(f.wnd, 0, &at, &z, f.dc, &from, 0, &b, ULW_ALPHA);
+}
+static void floorFresh(HMONITOR m) {  // without moving glass the dock shows a picture of what is behind it
+    if (m == g_mon) { if (!g_live && !g_over) { g_back.release(); draw(); } return; }
+    for (Side* o : g_sides) if (o->mon == m && !o->live && !o->over) with(*o, [] { g_back.release(); draw(); });
+}
+static void floorCare(Floor& f, ULONGLONG now) {
+    HWND of = 0;
+    int n = 0;
+    if (!g_raised && !busy(f.mon, f.mr)) for (HWND w = GetTopWindow(0); w && w != g_main && n < 2000; w = GetWindow(w, GW_HWNDNEXT), n++) if (IsZoomed(w) && !IsIconic(w) && screenOf(w) == f.mon && appWindow(w)) { of = w; break; }
+    if (!of) {
+        if (f.up) { f.up = false; ShowWindow(f.wnd, SW_HIDE); floorFresh(f.mon); }
+        f.of = 0;
+        return;
+    }
+    MONITORINFO mi = { sizeof mi };
+    if (!GetMonitorInfoW(f.mon, &mi)) return;
+    const int top = min((int)mi.rcWork.bottom, (int)f.mr.bottom - (int)ceilf(dockRoom() * S));
+    bool fresh = false;
+    if (of != f.of) {
+        f.of = of; f.since = now; f.saw = f.turned = 0; f.aim = f.next = 0; f.title.clear();
+        for (auto& k : f.knew) if (k.first == of) { f.aim = f.color = k.second; fresh = true; }
+    }
+    const HWND g = GetForegroundWindow();
+    const HMONITOR on = g ? screenOf(g) : f.mon;
+    MONITORINFO gi = { sizeof gi };
+    const bool game = on != f.mon && g != g_main && GetMonitorInfoW(on, &gi) && fills(g, on, gi.rcMonitor);
+    wchar_t name[256] = L"";
+    GetWindowTextW(of, name, 256);     // of another program: Windows knows it, nobody is asked
+    if (f.title != name) { if (!f.title.empty()) f.turned = now; f.title = name; }
+    LASTINPUTINFO in = { sizeof in };
+    const bool busyUser = GetLastInputInfo(&in) && GetTickCount() - in.dwTime < 2000, turned = now - f.turned < 1500;
+    const bool dockMoves = f.mon == g_mon && f.aim && (g_last || g_mouse >= 0);  // a look takes as long as a frame
+    if (now - f.since >= 250 && !dockMoves && now - f.saw >= (game ? 3000u : turned || (f.next && now - f.nextAt < 300) ? 0u : busyUser ? 250u : 1000u)) { f.saw = now; floorLook(f, top, now); }  // Windows lets it grow into its place first
+    if (!f.aim) { if (!f.up) return; }
+    else if (f.color != f.aim) {       // one step between
+        const uint32_t a = f.color, b = f.aim;
+        f.half = f.up && !f.half;
+        f.color = f.half ? ((a & b) + (((a ^ b) & 0xFEFEFEFE) >> 1)) | 0xFF000000 : b;
+        fresh = true;
+    } else f.half = false;
+    if (fresh || !f.up || f.h != f.mr.bottom - top) { floorDraw(f, top); fresh = true; }
+    if (!f.up || GetWindow(of, GW_HWNDNEXT) != f.wnd) SetWindowPos(f.wnd, of, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);  // right behind the app: windows in front of it stay in front
+    f.up = true;
+    if (fresh) floorFresh(f.mon);
+}
+static void floors() {  // ten times a second
+    static ULONGLONG listed;
+    const ULONGLONG now = GetTickCount64();
+    if (!g_dock || g_autoHide || g_wide) { if (!g_floors.empty()) dropFloors(); return; }
+    if (g_floors.empty() || now - listed >= 1000) {
+        listed = now;
+        static std::vector<HMONITOR> mon;
+        mon.clear();
+        EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM) -> BOOL { if (ours(m)) mon.push_back(m); return TRUE; }, 0);
+        bool same = mon.size() == g_floors.size();
+        for (size_t i = 0; same && i < mon.size(); i++) {
+            MONITORINFO mi = { sizeof mi };
+            same = g_floors[i]->mon == mon[i] && GetMonitorInfoW(mon[i], &mi) && EqualRect(&mi.rcMonitor, &g_floors[i]->mr);
+        }
+        if (!same) {
+            dropFloors();
+            WNDCLASSW c = {};
+            c.lpfnWndProc = floorProc; c.hInstance = GetModuleHandleW(0); c.hCursor = LoadCursorW(0, IDC_ARROW); c.lpszClassName = APP_ID L"Floor";
+            RegisterClassW(&c);
+            for (HMONITOR m : mon) {
+                MONITORINFO mi = { sizeof mi };
+                if (!GetMonitorInfoW(m, &mi)) continue;
+                const RECT& r = mi.rcMonitor;
+                HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, c.lpszClassName, L"", WS_POPUP, r.left, r.bottom - 10, r.right - r.left, 10, 0, 0, c.hInstance, 0);
+                if (!w) continue;
+                Floor* f = new Floor();
+                f->wnd = w; f->mon = m; f->mr = r; f->w = r.right - r.left;
+                g_floors.push_back(f);
+            }
+        }
+    }
+    for (Floor* f : g_floors) floorCare(*f, now);
+}
 static void isles(POINT p) {
     static ULONGLONG looked;
     static bool was;
@@ -998,6 +1265,12 @@ static void makeBack() {
         g_back.x = g_back.y = 0;
         g_back.unclip();
         blurColor(g_back, (int)(9 * S));
+        return;
+    }
+    if (const uint32_t c = g_autoHide || g_wide ? 0 : floorColor(g_mon)) {  // the floor is all there is behind it
+        std::fill(g_back.p, g_back.p + (size_t)w * h, c);
+        g_back.x = g_back.y = 0;
+        g_back.unclip();
         return;
     }
     if (g_snap) { g_back.x = g_mr.left; g_back.y = g_mr.bottom - h; g_snap = glassScreen(g_back); g_back.x = 0; g_back.y = g_mr.bottom - g_mr.top - h; }
@@ -1117,7 +1390,7 @@ static void draw() {
     memset(g_s.p, 0, (size_t)w * h * 4);
     liveDock();
     if (!g_live) makeBack();
-    g_s.shade = g_live ? glassInk() : .34f * (1 - .5f * g_bar);
+    g_s.shade = glassInk(g_live != 0);
     Surf& s = g_s;
     const float H = h / S, top = H - air() - barH(), base = H - air() - padB(), b = unit(), mid = top + barH() / 2;  // base = the icons stand on it
     const Col ink = { 0xFFFFFF, .95f }, soft = { ink.rgb, .20f };
@@ -1381,7 +1654,9 @@ static void peekWatch(POINT p) {
     if (id || PtInRect(&r, p)) off = 0; else if (!off) off = now; else if (now - off > 220) peekClose();
 }
 
+static bool isFiles(const App& a) { return same(a.exe, explorerExe()) && !a.args; }  // the icon of File Explorer, not a shortcut to a folder
 static void launch(App& a) {
+    if (isFiles(a)) { POINT p; GetCursorPos(&p); filesShow(p, true); return; }  // ours
     a.hop = GetTickCount64();
     animate();
     deskOpen(a.file, 0);
@@ -1397,7 +1672,7 @@ static void unpin(int i) {
     draw();
 }
 static void appMenu(int i, bool onlyWindows) {
-    enum { X_NEW = 1, X_PIN, X_END, X_PLACE, X_WIN = 100 };
+    enum { X_NEW = 1, X_PIN, X_END, X_PLACE, X_OLD, X_WIN = 100 };
     const int id = g_apps[i].id;
     std::vector<HWND> win = g_apps[i].win;
     std::vector<MenuItem> m;
@@ -1406,7 +1681,9 @@ static void appMenu(int i, bool onlyWindows) {
     for (size_t n = 0; n < win.size() && n < 30; n++) m.push_back({ X_WIN + (int)n, titleOf(win[n]), L"", false, win[n] == g_front });
     if (!onlyWindows) {
         if (!win.empty()) m.push_back({});
-        m.push_back({ X_NEW, win.empty() ? L"Open" : L"New Window" });
+        const bool files = isFiles(g_apps[i]);
+        m.push_back({ X_NEW, files && filesWnd() ? L"New Tab" : win.empty() ? L"Open" : L"New Window" });
+        if (files) m.push_back({ X_OLD, L"Open Windows Explorer" });
         m.push_back({ X_PIN, g_apps[i].pinned ? L"Remove from Dock" : L"Keep in Dock" });
         if (!place.empty()) m.push_back({ X_PLACE, L"Open File Location" });
         if (!win.empty()) { m.push_back({}); m.push_back({ X_END, win.size() > 1 ? L"Close All Windows" : L"Close Window" }); }
@@ -1416,6 +1693,7 @@ static void appMenu(int i, bool onlyWindows) {
     if (!c || i == (int)g_apps.size()) return;
     if (c >= X_WIN) focusWin(win[c - X_WIN]);
     else if (c == X_NEW) launch(g_apps[i]);
+    else if (c == X_OLD) deskOpen(explorerExe(), 0);
     else if (c == X_PLACE) deskReveal(place);
     else if (c == X_END) for (HWND h : win) PostMessageW(h, WM_SYSCOMMAND, SC_CLOSE, 0);
     else if (g_apps[i].pinned) unpin(i);
@@ -1431,7 +1709,7 @@ static void appMenu(int i, bool onlyWindows) {
     }
 }
 static void leaveMenu(float x, bool all) {
-    enum { X_LEAVE = 1, X_CLOSE, X_SET, X_TASKS, X_BIG, X_BOOT, X_MODE = 50, X_SIZE = 100, X_SCREEN = 200 };
+    enum { X_LEAVE = 1, X_CLOSE, X_SET, X_TASKS, X_BIG, X_BOOT, X_FILES, X_MODE = 50, X_SIZE = 100, X_SCREEN = 200 };
     static const struct { const wchar_t* name; int size; } SIZES[] = { { L"Extra Small", 24 }, { L"Small", 30 }, { L"Medium", 42 }, { L"Large", 52 }, { L"Extra Large", 64 } };
     std::vector<MenuItem> m;
     std::vector<HMONITOR> mon;
@@ -1459,6 +1737,7 @@ static void leaveMenu(float x, bool all) {
         m.push_back({ X_BIG, L"Enlarge Icons", L"", false, g_magnify });
         m.push_back(size);
         m.push_back({ X_BOOT, L"Start with Windows", L"", false, boot });
+        m.push_back({ X_FILES, L"File Explorer" });
         m.push_back({ X_TASKS, L"Task Manager" });
     } else m = { { X_LEAVE, L"Back to Windows Desktop" }, { X_CLOSE, L"Close Portable Desktop" } };  // from the dock these are in the control center
     const int c = popup(m, x);
@@ -1471,6 +1750,7 @@ static void leaveMenu(float x, bool all) {
     case X_LEAVE: PostMessageW(g_main, WM_APP_DOCK, DK_LEAVE, 0); break;
     case X_CLOSE: PostMessageW(g_main, WM_APP_DOCK, DK_CLOSE, 0); break;
     case X_SET: settings(); break;
+    case X_FILES: { POINT p; GetCursorPos(&p); filesShow(p); break; }
     case X_TASKS: { POINT p; GetCursorPos(&p); tasksShow(p); break; }
     }
 }
@@ -1578,7 +1858,7 @@ static LRESULT CALLBACK dockProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (c != HSHELL_GETMINRECT) SetTimer(h, TD_SCAN, 60, 0);
         return 0;
     }
-    if (m == g_taskbarMsg && m) { if (trayReal() != g_real) { g_taken = false; g_hid.clear(); hideTaskbar(); hookTaskbar(); } return 0; }  // Explorer was restarted; when it was not, this is our own call for the tray icons
+    if (m == g_taskbarMsg && m) { if (trayReal() != g_real) { g_taken = false; g_hid.clear(); unclaimAll(); hideTaskbar(); hookTaskbar(); } return 0; }  // Explorer was restarted; when it was not, this is our own call for the tray icons
     switch (m) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_DOCK_TRAY: SetTimer(h, TD_TRAY, 100, 0); return 0;
@@ -1721,6 +2001,7 @@ void dockLeave() {
     peekClose();
     panelClose();
     islandClose();
+    dropFloors();
     dropSides();
     if (g_hookFront) UnhookWinEvent(g_hookFront);
     if (g_hookShow) UnhookWinEvent(g_hookShow);
@@ -1756,6 +2037,7 @@ void dockLook(int size, bool magnify, bool hide, bool bar, uint32_t screens) {
     draw();
     decide();
     sides(true);
+    floors();
 }
 void dockGlass() {
     if (!g_dock) return;
@@ -1776,6 +2058,7 @@ void dockMoved() {
     if (!g_dock) return;
     peekClose();
     islandClose();                     // made again in the new size
+    dropFloors();
     dropSides();
     g_mon = g_home = MonitorFromWindow(g_main, MONITOR_DEFAULTTOPRIMARY);
     place();
